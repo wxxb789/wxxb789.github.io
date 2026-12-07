@@ -30,7 +30,15 @@ jobs:
         with:
           node-version: 24
 
-      - name: Lint posts added by this push
+      # `AM`, not `A`: an edit to an existing post reaches readers through the
+      # same deploy as a new one, and linting only additions let every later
+      # edit skip the gate the post passed once at birth. `--no-renames` turns a
+      # rename into a delete plus an add, so the new path is linted instead of
+      # being classified `R` and filtered out; `core.quotePath=false` keeps a
+      # non-ASCII filename as itself rather than as a quoted octal escape. The
+      # diff's output is captured with `$(…)` rather than `< <(…)` so a failing
+      # git command stops the step instead of looking like "no posts".
+      - name: Lint posts added or modified by this push
         env:
           BEFORE: ${{ github.event.before }}
         run: |
@@ -39,12 +47,13 @@ jobs:
             echo "no push base to diff against; skipping post lint"
             exit 0
           fi
-          mapfile -t added < <(git diff --name-only --diff-filter=A "$BEFORE" HEAD -- 'posts/*.md')
-          if [ "${#added[@]}" -eq 0 ]; then
-            echo "no posts added by this push"
+          changed=$(git -c core.quotePath=false diff --no-renames --name-only --diff-filter=AM "$BEFORE" HEAD -- 'posts/*.md')
+          if [ -z "$changed" ]; then
+            echo "no posts added or modified by this push"
             exit 0
           fi
-          node scripts/lint-posts.mjs "${added[@]}"
+          mapfile -t posts <<< "$changed"
+          node scripts/lint-posts.mjs "${posts[@]}"
 
       # The generator is this pin: v0.0.5 (cb6e51c), bumped from v0.0.3 (8552f12).
       # 0.0.5 renders diagrams with pele at build time — the mermaid dependency
@@ -58,6 +67,22 @@ jobs:
         with:
           content-dir: .
           out-dir: dist
+
+      # `/feed.xml` is the address feed readers try first; the generator serves
+      # the Atom document at `/rss.xml` and emits an empty `_redirects` map,
+      # which this host does not read. A byte copy keeps `/feed.xml` valid Atom
+      # for readers that go there directly, leaves `/rss.xml` and `/sitemap.xml`
+      # exactly as the build wrote them, and keeps `rel="self"` pointing at
+      # `/rss.xml`, so both addresses advertise one canonical feed. The copy
+      # must not shadow a file the generator starts emitting under this name.
+      - name: Alias /feed.xml to the generated Atom feed
+        run: |
+          set -euo pipefail
+          if [ -e dist/feed.xml ]; then
+            echo "the build already emits dist/feed.xml; reconcile the alias instead of overwriting it" >&2
+            exit 1
+          fi
+          cp dist/rss.xml dist/feed.xml
 
       # What this build produced, so the smoke job can prove the deployed origin
       # is serving it rather than an older artifact. The snapshot's name is its
@@ -132,5 +157,17 @@ jobs:
           code=$(curl -sS -o /tmp/note.html -w '%{http_code}' "$origin$note")
           [ "$code" = "200" ] || fail "note $note returned $code"
           grep -q '<article' /tmp/note.html || fail "note $note carries no article"
+
+          # The feed is served twice: once at the generator's own route and once
+          # at the address readers guess. Both must be the same Atom document,
+          # and the sitemap the build wrote must still deploy alongside them.
+          code=$(curl -sS -o /tmp/rss.xml -w '%{http_code}' "$origin/rss.xml")
+          [ "$code" = "200" ] || fail "/rss.xml returned $code"
+          code=$(curl -sS -o /tmp/feed.xml -w '%{http_code}' "$origin/feed.xml")
+          [ "$code" = "200" ] || fail "/feed.xml returned $code"
+          grep -q '<feed' /tmp/rss.xml || fail "/rss.xml is not an Atom feed"
+          cmp -s /tmp/rss.xml /tmp/feed.xml || fail "/feed.xml differs from /rss.xml"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "$origin/sitemap.xml")
+          [ "$code" = "200" ] || fail "/sitemap.xml returned $code"
 
           echo "smoke ok: $origin serves $deployed (${size} B snapshot), $note renders"

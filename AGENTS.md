@@ -22,8 +22,9 @@ publish: false
 | `publish.config.yaml` | 站点配置（title / origin / exclude） |
 | `.publish-set.json` | 发布集，`review` 生成，需提交 |
 | `scripts/lint-posts.mjs` | 成稿机械检查（零依赖，`node` ≥22）：error 拦发布，warning 是启发式提示 |
+| `README.md` | 仓库说明与生成器 pin（`anc` v0.0.5；完整 SHA 只在 workflow 的 `uses:` 行）。不进站点 |
 
-`WRITING.md` / `AGENTS.md` 自身带 `publish: false`，不进站点。新增说明类文件同样处理。
+根目录的说明文件由 `publish.config.yaml` 的 `exclude`（`*.md`）统一挡在站外；`AGENTS.md` / `BRIEF.md` / `WRITING.md` 另带 `publish: false` 兜底，`README.md` 不带 frontmatter，靠生成器按文件名排除根目录 README。新增说明类文件放到根目录即可，不用再改配置。
 
 ## 成稿流水线
 
@@ -33,8 +34,8 @@ publish: false
 1. **归集事实**：素材来自 owner 对话、`~/claw/tasks/<date>/<task>/` 下的 run-log / ledger / 报告、ob-flow 笔记。先把数字、时间、命令、事件先后整理成事实清单，每个数字标出处；冲突照实写冲突，不替 owner 择一。素材里缺 owner 的第一人称经历时（`WRITING.md` 第 1 节第 5 项），先向 owner 问两三个具体问题，回答原样记进清单，标「owner 原话」；正文里的「我」只从这里取。
 2. **定系列与选题**：按 `BRIEF.md` 确认这一篇承担哪个决定、属于哪个系列、素材够不够、要不要拆篇。三问答不出就停，不写。
 3. **写稿**：事实清单 + `BRIEF.md` + `WRITING.md` 全文一起给模型，一次出稿。标题先出 3 个候选（附承诺与兑现表），由 owner 选。
-4. **核对**：逐条数字回源比对；跑 `WRITING.md` 第 11 节自检；`markdownlint-cli2` 过一遍；`node scripts/lint-posts.mjs posts/<file>.md` 的 error 必须清零，warning 逐条判断（段长、单句段、用词表等是启发式，可能误报）。CI 对每次 push 新增的文章跑同一检查，有 error 就不部署；改旧稿（如回填下文链接）不触发拦截，但改到的那篇也要本地跑一遍。跨材料推出的新视角，正文要在同一句里交代依据。
-5. **构建**：commit → `node ~/repos/anc/bin/anc.mjs build --content . --out dist` → 读 `content-report.json`（`dropped` 里只该有配置文件、`publish: false` 的说明文件，以及正文引用的图片——图片记为 `not-markdown`，但照常作为资源发布）。
+4. **核对**：逐条数字回源比对；跑 `WRITING.md` 第 11 节自检；`markdownlint-cli2` 过一遍；`node scripts/lint-posts.mjs posts/<file>.md` 的 error 必须清零，warning 逐条判断（段长、单句段、用词表等是启发式，可能误报）。CI 对每次 push 新增或修改的文章跑同一检查（改名按新增 + 删除算，新路径照样检查），有 error 就不部署；本地改完也要先跑一遍。跨材料推出的新视角，正文要在同一句里交代依据。
+5. **构建**：commit → `node ~/repos/anc/bin/anc.mjs build --content . --out dist` → 读 `content-report.json`（`dropped` 里只该有配置文件与 `scripts/` 工具脚本（`not-markdown`）、被 `exclude` 挡下的根目录文档（`excluded-by-pattern`；README 记为 `repository-readme`），以及正文引用的图片——图片记为 `not-markdown`，但照常作为资源发布）。
 6. **发布**：owner 已授权直接推。`git push origin main` 触发 GitHub Pages 部署，用 `gh run watch` 看结论，部署后回读线上页面确认标题与正文。
 
 ## 模型

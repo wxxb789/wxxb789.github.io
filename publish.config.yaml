@@ -1,6 +1,7 @@
-# publish.config.yaml — every key is optional, and every key below is commented
-# out. Delete a "#" to use one. With this file exactly as written, the build
-# behaves as though it were not here at all.
+# publish.config.yaml — the site's settings and the rules for what stays off it.
+#
+# Every key is optional. `title` and `origin` are set, and so is `exclude`;
+# everything else the generator offers is a default until a key says otherwise.
 #
 # Everything in this repository publishes unless you exclude it. There is no
 # opt-in; the work is deciding what to withhold.
@@ -9,31 +10,50 @@
 title: "undefined noise"
 
 # The public address the site will be served from, with no path.
-origin: "https://wxxb789.github.io/"
 #
 # Set this before you deploy. Without it every canonical link, the feed id, the
 # sitemap, and robots.txt point at a loopback name that reaches nobody — the
 # site builds and looks correct and is unreachable by anything that follows one
 # of those links.
-# origin: https://notes.example.org/
+origin: "https://wxxb789.github.io/"
 
 # Paths not to publish, as gitignore-style globs. "!" re-includes.
+#
+# Each pattern is tested against the whole repository-relative path with
+# `path.matchesGlob`. There is no implicit root anchor and no implicit prefix:
+# `*.md` matches the root-level documents and nothing under `posts/`, because
+# `*` does not cross a `/`. A leading `/` does not mean "the root" here — it
+# makes the pattern match nothing, and a pattern that matches nothing fails the
+# build.
 #
 # Quote every pattern. YAML reads an unquoted "!" as a tag and discards it,
 # which turns a rule that keeps a file into one that removes it.
 #
 # A pattern matching no files fails the build, with no override: a mistyped
-# exclusion publishes what it was meant to withhold.
+# exclusion publishes what it was meant to withhold. Every pattern below names
+# files that exist in this repository today, and the build re-checks that on
+# every run.
 #
-# Do not add "dist/**". Every file in a build's output is already dropped as
-# not-markdown before exclusion is consulted, so the pattern changes a file's
-# reason for being dropped rather than whether it is walked — measured, the
-# discovered count goes up by one, not down, because the config file itself is
-# then discovered too. Keep build output out of git with .gitignore, which
-# this command seeds; exclude is for notes you wrote and do not want published.
-# exclude:
-#   - "drafts/**"
-#   - "private/**"
+# The repository's own documents are not posts. `*.md` reaches the root and
+# only the root, so a document added there later is covered the day it lands,
+# which is what makes the rule structural rather than a list to maintain.
+#
+# Nothing under posts/ is listed: that directory is the site. Nothing for
+# .github/ either, or any other dot-name. The walk prunes every name that
+# starts with a dot before a pattern is consulted, so `".github/**"` would
+# match zero files and stop the build — `.github/`, `.git/`, `.gitignore` and
+# `.publish-set.json` are already structurally unpublished.
+#
+# Do not add "dist/**". A fresh checkout has no dist/ — .gitignore keeps it out
+# of git — so on CI, and on anyone's first clone, the pattern matches zero files
+# and fails the build before anything is written. Where a local dist/ does
+# exist, every file in it is already dropped as not-markdown, so the pattern
+# changes nothing about what is published. Keep build output out of git with
+# .gitignore, which this command seeds; exclude is for notes you wrote and do
+# not want published.
+exclude:
+  - "*.md"       # the repository's own documents, at the root only
+  - "scripts/**" # build tooling is not prose; matches lint-posts.mjs today
 
 # A single note can also withhold itself, which no glob can re-include:
 #
@@ -41,5 +61,11 @@ origin: "https://wxxb789.github.io/"
 #   publish: false
 #   ---
 #
-# Before deployment, run the installed command's "review" subcommand, inspect and
-# commit .publish-set.json, then build with "--release". Ordinary builds remain previews.
+# The instruction documents at the root carry that flag too, so a copy taken out
+# of the root keeps its exclusion. README.md does not: the generator excludes the
+# root README by name, and it stays a plain file GitHub renders. The glob above
+# is what does not depend on each new document remembering to add it.
+#
+# Before deployment, run the installed command's "review" subcommand, inspect
+# and commit .publish-set.json, then build with "--release". Ordinary builds
+# remain previews.
