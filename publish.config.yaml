@@ -61,9 +61,10 @@ exclude:
 #   publish: false
 #   ---
 #
-# The root documents carry that flag too, so a copy taken out of the root keeps
-# its exclusion. The glob above is what does not depend on each new document
-# remembering to add it.
+# The instruction documents at the root carry that flag too, so a copy taken out
+# of the root keeps its exclusion. README.md does not: the generator excludes the
+# root README by name, and it stays a plain file GitHub renders. The glob above
+# is what does not depend on each new document remembering to add it.
 #
 # Before deployment, run the installed command's "review" subcommand, inspect
 # and commit .publish-set.json, then build with "--release". Ordinary builds
