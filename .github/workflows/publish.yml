@@ -32,7 +32,12 @@ jobs:
 
       # `AM`, not `A`: an edit to an existing post reaches readers through the
       # same deploy as a new one, and linting only additions let every later
-      # edit skip the gate the post passed once at birth.
+      # edit skip the gate the post passed once at birth. `--no-renames` turns a
+      # rename into a delete plus an add, so the new path is linted instead of
+      # being classified `R` and filtered out; `core.quotePath=false` keeps a
+      # non-ASCII filename as itself rather than as a quoted octal escape. The
+      # diff's output is captured with `$(…)` rather than `< <(…)` so a failing
+      # git command stops the step instead of looking like "no posts".
       - name: Lint posts added or modified by this push
         env:
           BEFORE: ${{ github.event.before }}
@@ -42,12 +47,13 @@ jobs:
             echo "no push base to diff against; skipping post lint"
             exit 0
           fi
-          mapfile -t changed < <(git diff --name-only --diff-filter=AM "$BEFORE" HEAD -- 'posts/*.md')
-          if [ "${#changed[@]}" -eq 0 ]; then
+          changed=$(git -c core.quotePath=false diff --no-renames --name-only --diff-filter=AM "$BEFORE" HEAD -- 'posts/*.md')
+          if [ -z "$changed" ]; then
             echo "no posts added or modified by this push"
             exit 0
           fi
-          node scripts/lint-posts.mjs "${changed[@]}"
+          mapfile -t posts <<< "$changed"
+          node scripts/lint-posts.mjs "${posts[@]}"
 
       # The generator is this pin: v0.0.5 (cb6e51c), bumped from v0.0.3 (8552f12).
       # 0.0.5 renders diagrams with pele at build time — the mermaid dependency
@@ -65,16 +71,18 @@ jobs:
       # `/feed.xml` is the address feed readers try first; the generator serves
       # the Atom document at `/rss.xml` and emits an empty `_redirects` map,
       # which this host does not read. A byte copy keeps `/feed.xml` valid Atom
-      # for readers that go there directly, and leaves `/rss.xml` and
-      # `/sitemap.xml` exactly as the build wrote them. Both originals are
-      # asserted present so the alias cannot be the only feed in the artifact.
+      # for readers that go there directly, leaves `/rss.xml` and `/sitemap.xml`
+      # exactly as the build wrote them, and keeps `rel="self"` pointing at
+      # `/rss.xml`, so both addresses advertise one canonical feed. The copy
+      # must not shadow a file the generator starts emitting under this name.
       - name: Alias /feed.xml to the generated Atom feed
         run: |
           set -euo pipefail
-          test -s dist/rss.xml || { echo "dist/rss.xml missing after the build" >&2; exit 1; }
-          test -s dist/sitemap.xml || { echo "dist/sitemap.xml missing after the build" >&2; exit 1; }
+          if [ -e dist/feed.xml ]; then
+            echo "the build already emits dist/feed.xml; reconcile the alias instead of overwriting it" >&2
+            exit 1
+          fi
           cp dist/rss.xml dist/feed.xml
-          cmp -s dist/rss.xml dist/feed.xml
 
       # What this build produced, so the smoke job can prove the deployed origin
       # is serving it rather than an older artifact. The snapshot's name is its

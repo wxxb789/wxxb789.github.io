@@ -35,8 +35,7 @@ origin: "https://wxxb789.github.io/"
 # every run.
 #
 # The repository's own documents are not posts. `*.md` reaches the root and
-# only the root; the four files there are AGENTS.md, BRIEF.md, README.md and
-# WRITING.md. A document added at the root later is covered the day it lands,
+# only the root, so a document added there later is covered the day it lands,
 # which is what makes the rule structural rather than a list to maintain.
 #
 # Nothing under posts/ is listed: that directory is the site. Nothing for
@@ -45,15 +44,16 @@ origin: "https://wxxb789.github.io/"
 # match zero files and stop the build — `.github/`, `.git/`, `.gitignore` and
 # `.publish-set.json` are already structurally unpublished.
 #
-# Do not add "dist/**". Every file in a build's output is already dropped as
-# not-markdown before exclusion is consulted, so the pattern changes a file's
-# reason for being dropped rather than whether it is walked — measured, the
-# discovered count goes up by one, not down, because the config file itself is
-# then discovered too. Keep build output out of git with .gitignore, which
-# this command seeds; exclude is for notes you wrote and do not want published.
+# Do not add "dist/**". A fresh checkout has no dist/ — .gitignore keeps it out
+# of git — so on CI, and on anyone's first clone, the pattern matches zero files
+# and fails the build before anything is written. Where a local dist/ does
+# exist, every file in it is already dropped as not-markdown, so the pattern
+# changes nothing about what is published. Keep build output out of git with
+# .gitignore, which this command seeds; exclude is for notes you wrote and do
+# not want published.
 exclude:
-  - "*.md"       # AGENTS.md, BRIEF.md, README.md, WRITING.md
-  - "scripts/**" # lint-posts.mjs — build tooling, not prose
+  - "*.md"       # the repository's own documents, at the root only
+  - "scripts/**" # build tooling is not prose; matches lint-posts.mjs today
 
 # A single note can also withhold itself, which no glob can re-include:
 #
