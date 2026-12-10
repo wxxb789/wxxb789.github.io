@@ -1,0 +1,3 @@
+# Marks this repo as its own pnpm project; without it pnpm walks up to a parent
+# workspace and installs against that project's dependencies.
+packages: []

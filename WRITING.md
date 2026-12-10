@@ -166,7 +166,7 @@ publish: false
 
 每条写出 PASS 或 FAIL，附证据（原句或行号）。任一 FAIL 就退回修改；素材不够就停下问 owner，不编句子补洞。全部 PASS 才算写完。
 
-1. `node scripts/lint-posts.mjs posts/<file>.md`：error 为 0；每条 warning 要么改掉，要么写出保留理由。落在第 10 节硬锁句上的 warning 默认保留，理由写「人工硬锁」。
+1. 先 `pnpm install`，再 `node scripts/lint-posts.mjs posts/<file>.md`：error 为 0；每条 warning 要么改掉，要么写出保留理由。落在第 10 节硬锁句上的 warning 默认保留，理由写「人工硬锁」。
 2. 第一人称：列出正文里每一处「我」的经历和判断，各自对应事实清单里哪条 owner 原话。对应不上的删。
 3. 开头：第一段说清发生了什么（或这东西是什么）和为什么写；入口与同系列上一篇不同；没有预告式承诺，没有卖焦虑。
 4. 承诺：用一句话说出读者读完会改的那个选择，指出正文哪一节兑现它。
