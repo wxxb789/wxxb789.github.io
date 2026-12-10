@@ -1,0 +1,37 @@
+name: Lint PR
+
+on:
+  pull_request:
+    paths:
+      - "posts/**"
+      - "scripts/lint-posts.mjs"
+      - "scripts/lint-posts.test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/lint-pr.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install lint dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint all posts
+        run: node scripts/lint-posts.mjs
+
+      - name: Test lint rules
+        run: node --test scripts/lint-posts.test.mjs
