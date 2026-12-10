@@ -22,7 +22,7 @@ publish: false
 | `publish.config.yaml` | 站点配置（title / origin / exclude） |
 | `.publish-set.json` | 发布集，`review` 生成，需提交 |
 | `scripts/lint-posts.mjs` | 成稿机械检查（先 `pnpm install`；依赖 `yaml` / `remark-parse` / `unified`，`node` ≥22）：error 拦发布，warning 是启发式提示 |
-| `package.json` / `pnpm-lock.yaml` | lint 依赖与锁文件；CI 用 `pnpm install --frozen-lockfile` 安装 |
+| `package.json` / `pnpm-lock.yaml` | lint 依赖与锁文件；`packageManager` 固定 pnpm 12.26.0，CI 用 `pnpm install --frozen-lockfile` 安装 |
 | `README.md` | 仓库说明与生成器 pin（`anc` v0.0.5；完整 SHA 只在 workflow 的 `uses:` 行）。不进站点 |
 
 根目录的说明文件由 `publish.config.yaml` 的 `exclude`（`*.md`）统一挡在站外；`AGENTS.md` / `BRIEF.md` / `WRITING.md` 另带 `publish: false` 兜底，`README.md` 不带 frontmatter，靠生成器按文件名排除根目录 README。新增说明类文件放到根目录即可，不用再改配置。

@@ -30,27 +30,27 @@ function listPosts() {
 }
 
 function splitFrontmatter(text) {
-  const normalized = text.replaceAll("\r\n", "\n");
+  const normalized = text.replaceAll("\r\n", "\n").replace(/^\uFEFF/, "");
   const open = /^---[ \t]*\n/.exec(normalized);
-  if (!open) return { data: null, body: normalized, bodyStartLine: 1 };
+  if (!open) return { status: "missing", body: normalized, bodyStartLine: 1 };
   const rest = normalized.slice(open[0].length);
-  const close = /^---[ \t]*(?:\n|$)/m.exec(rest);
-  if (!close) return { data: null, body: normalized, bodyStartLine: 1 };
+  const close = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(rest);
+  if (!close) return { status: "missing", body: normalized, bodyStartLine: 1 };
+  const body = rest.slice(close.index + close[0].length);
+  const bodyStartLine = normalized.slice(0, normalized.length - body.length).split("\n").length;
   let data;
   try {
     data = parseYaml(rest.slice(0, close.index));
   } catch (error) {
-    return { data: null, error, body: normalized, bodyStartLine: 1 };
+    return { status: "invalid", error, body, bodyStartLine };
   }
-  if (data === null || typeof data !== "object" || Array.isArray(data)) {
-    return { data: null, body: normalized, bodyStartLine: 1 };
+  if (data === null || data === undefined) {
+    return { status: "empty", body, bodyStartLine };
   }
-  const body = rest.slice(close.index + close[0].length);
-  return {
-    data,
-    body,
-    bodyStartLine: normalized.slice(0, normalized.length - body.length).split("\n").length,
-  };
+  if (typeof data !== "object" || Array.isArray(data) || data instanceof Date) {
+    return { status: "non-mapping", body, bodyStartLine };
+  }
+  return { status: "ok", data, body, bodyStartLine };
 }
 
 function walk(node, visit, ancestors = []) {
@@ -80,7 +80,27 @@ function linkUrl(node, definitions) {
 }
 
 function notesTarget(url) {
-  return /^\/notes\/([^/)#]+)\/?/.exec(url)?.[1] ?? null;
+  return /^\/notes\/([^/)#]+)\/?/.exec(url.split(/[?#]/)[0])?.[1] ?? null;
+}
+
+function isTableDelimiter(line) {
+  return line.includes("|") && line.includes("-") && /^[\s|:-]+$/.test(line);
+}
+
+function collectTableLines(tree, bodyLines) {
+  const lines = new Set();
+  walk(tree, (node) => {
+    if (node.type !== "paragraph" || !node.position) return;
+    const start = node.position.start.line;
+    if (!(bodyLines[start - 1] ?? "").includes("|") || !isTableDelimiter(bodyLines[start] ?? "")) return;
+    for (let line = start; line <= node.position.end.line; line++) lines.add(line);
+  });
+  return lines;
+}
+
+function isImageOnlyParagraph(node) {
+  const meaningful = (node.children ?? []).filter((child) => child.type !== "text" || child.value.trim() !== "");
+  return meaningful.length > 0 && meaningful.every((child) => child.type === "image" || child.type === "imageReference");
 }
 
 function collectDefinitions(tree) {
@@ -91,11 +111,12 @@ function collectDefinitions(tree) {
   return definitions;
 }
 
-function collectParagraphs(tree, bodyLines, bodyStartLine) {
+function collectParagraphs(tree, bodyLines, bodyStartLine, tableLines) {
   const paragraphs = [];
   walk(tree, (node, ancestors) => {
     if (node.type !== "paragraph" || !node.position) return;
     if (ancestors.some(({ type }) => type === "listItem" || type === "tableCell")) return;
+    if (tableLines.has(node.position.start.line) || isImageOnlyParagraph(node)) return;
     if ((bodyLines[node.position.start.line - 1] ?? "").trimStart().startsWith("|")) return;
     paragraphs.push({
       text: inlineText(node),
@@ -154,14 +175,22 @@ function lintPost(file, publishedSlugs) {
   const report = (severity, line, rule, message) => findings.push({ file, severity, line, rule, message });
   const text = readFileSync(file, "utf8");
   const name = basename(file);
-  const { data, error, body, bodyStartLine } = splitFrontmatter(text);
+  const { status, data, error, body, bodyStartLine } = splitFrontmatter(text);
 
-  if (error) {
+  if (status === "invalid") {
     report("error", 1, "frontmatter", `invalid YAML frontmatter: ${error.message}`);
     return findings;
   }
-  if (!data) {
+  if (status === "missing") {
     report("error", 1, "frontmatter", "missing YAML frontmatter block");
+    return findings;
+  }
+  if (status === "empty") {
+    report("error", 1, "frontmatter", "frontmatter is empty");
+    return findings;
+  }
+  if (status === "non-mapping") {
+    report("error", 1, "frontmatter", "frontmatter must be a YAML mapping");
     return findings;
   }
   const fileMatch = name.match(FILENAME);
@@ -185,6 +214,7 @@ function lintPost(file, publishedSlugs) {
   const tree = markdown.parse(body);
   const bodyLines = body.split("\n");
   const definitions = collectDefinitions(tree);
+  const tableLines = collectTableLines(tree, bodyLines);
 
   walk(tree, (node) => {
     if (node.type !== "link" && node.type !== "linkReference") return;
@@ -215,7 +245,7 @@ function lintPost(file, publishedSlugs) {
     report("warning", seriesItems.get("上文").line, "series-links", `ending lacks ${missing.map((l) => `「${l}」`).join("")}; only a series-first post may, and it must be backfilled when the next post publishes`);
   }
 
-  const paragraphs = collectParagraphs(tree, bodyLines, bodyStartLine);
+  const paragraphs = collectParagraphs(tree, bodyLines, bodyStartLine, tableLines);
   const openerParagraphs = paragraphs.filter((p) => PARAGRAPH_OPENERS.some((opener) => p.text.startsWith(opener)));
   const proseChars = paragraphs.reduce((sum, p) => sum + charCount(p.text), 0);
   const openerLimit = Math.max(1, Math.floor(proseChars / 1000));
@@ -250,34 +280,41 @@ function lintPost(file, publishedSlugs) {
     seenWarnings.add(key);
     report("warning", line, rule, message);
   };
-  const intensifierHits = [];
+  const lineTexts = new Map();
   walk(tree, (node, ancestors) => {
     if (node.type !== "text" || !node.position) return;
     const inHeading = ancestors.some(({ type }) => type === "heading");
     node.value.split("\n").forEach((segment, index) => {
       const relativeLine = node.position.start.line + index;
-      const line = bodyStartLine + relativeLine - 1;
-      const raw = bodyLines[relativeLine - 1] ?? "";
-      const skipped = inHeading || raw.trimStart().startsWith("|");
-      if (!skipped) {
-        for (const word of DRAMA_WORDS) {
-          if (segment.includes(word)) addOnce(line, "drama-word", `「${word}」; say who did what and what happened (WRITING.md §6)`);
-        }
-        for (const label of INFERENCE_LABELS) {
-          if (segment.includes(label)) addOnce(line, "inference-label", `「${label}」; state the uncertainty in plain words inside the sentence (WRITING.md §7)`);
-        }
-        for (const word of INTENSIFIERS) {
-          for (let i = segment.indexOf(word); i !== -1; i = segment.indexOf(word, i + 1)) intensifierHits.push({ word, line });
-        }
-      }
-      for (const word of ESCALATION_WORDS) {
-        if (segment.includes(word)) addOnce(line, "escalation-word", `「${word}」 (WRITING.md §6 升维)`);
-      }
-      for (const phrase of STRAWMAN_PHRASES) {
-        if (segment.includes(phrase)) addOnce(line, "strawman", `「${phrase}」 (WRITING.md §6 假想反驳; a real question needs who asked it)`);
-      }
+      const entry = lineTexts.get(relativeLine) ?? { text: "", inHeading: false };
+      entry.text += segment;
+      entry.inHeading ||= inHeading;
+      lineTexts.set(relativeLine, entry);
     });
   });
+  const intensifierHits = [];
+  for (const [relativeLine, entry] of [...lineTexts].sort(([a], [b]) => a - b)) {
+    const line = bodyStartLine + relativeLine - 1;
+    const raw = bodyLines[relativeLine - 1] ?? "";
+    const skipped = entry.inHeading || tableLines.has(relativeLine) || raw.trimStart().startsWith("|");
+    if (!skipped) {
+      for (const word of DRAMA_WORDS) {
+        if (entry.text.includes(word)) addOnce(line, "drama-word", `「${word}」; say who did what and what happened (WRITING.md §6)`);
+      }
+      for (const label of INFERENCE_LABELS) {
+        if (entry.text.includes(label)) addOnce(line, "inference-label", `「${label}」; state the uncertainty in plain words inside the sentence (WRITING.md §7)`);
+      }
+      for (const word of INTENSIFIERS) {
+        for (let i = entry.text.indexOf(word); i !== -1; i = entry.text.indexOf(word, i + 1)) intensifierHits.push({ word, line });
+      }
+    }
+    for (const word of ESCALATION_WORDS) {
+      if (entry.text.includes(word)) addOnce(line, "escalation-word", `「${word}」 (WRITING.md §6 升维)`);
+    }
+    for (const phrase of STRAWMAN_PHRASES) {
+      if (entry.text.includes(phrase)) addOnce(line, "strawman", `「${phrase}」 (WRITING.md §6 假想反驳; a real question needs who asked it)`);
+    }
+  }
   const intensifierLimit = Math.max(1, Math.floor((proseChars * MAX_INTENSIFIERS_PER_1000) / 1000));
   if (intensifierHits.length > intensifierLimit) {
     for (const { word, line } of intensifierHits) {

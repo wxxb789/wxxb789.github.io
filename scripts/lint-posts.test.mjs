@@ -124,6 +124,48 @@ test("resolves reference links before checking their target", () => {
   assert.match(links[0].message, /missing-note/);
 });
 
+test("ignores query strings and fragments when matching /notes/ targets", () => {
+  const body = [
+    `${PARAGRAPH} [已有查询](/notes/previous-note?x=1) 与 [已有锚点](/notes/previous-note#part)。`,
+    "",
+    "[缺失查询](/notes/missing-note?x=1) 与 [缺失锚点](/notes/missing-note#part)。",
+    ENDING,
+  ].join("\n");
+  const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
+  const links = rules(lint(file), "internal-link");
+  assert.equal(links.length, 2);
+  assert.ok(links.every((finding) => /missing-note/.test(finding.message)));
+});
+
+test("does not treat a standalone image paragraph as a punch line", () => {
+  const body = ["![图示](/images/diagram.png)", "", PARAGRAPH, ENDING].join("\n");
+  const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
+  assert.deepEqual(rules(lint(file), "punch-paragraph"), []);
+});
+
+test("finds words split by inline emphasis", () => {
+  const body = ["本**质**上这是一次测试。", "", PARAGRAPH, ENDING].join("\n");
+  const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
+  const hits = rules(lint(file), "escalation-word");
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].message, /本质上/);
+});
+
+test("skips non-leading-pipe tables", () => {
+  const body = ["列一 | 列二", "--- | ---", "真相 | 必须", "", PARAGRAPH, ENDING].join("\n");
+  const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
+  const findings = lint(file);
+  assert.deepEqual(rules(findings, "drama-word"), []);
+  assert.deepEqual(rules(findings, "intensifier"), []);
+  assert.deepEqual(rules(findings, "paragraph-length"), []);
+});
+
+test("detects an opener split across inline elements", () => {
+  const body = ["**事实上**，第一段用连接词开头。", "", "此外，第二段也用连接词开头。", "", PARAGRAPH, ENDING].join("\n");
+  const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
+  assert.equal(rules(lint(file), "paragraph-opener").length, 2);
+});
+
 test("catches missing and malformed frontmatter fields", () => {
   const frontmatter = [
     'title: ""',
@@ -156,6 +198,35 @@ test("catches missing and malformed frontmatter fields", () => {
   assert.equal(rules(lint(emptyTags.file), "frontmatter").length, 1);
 });
 
+test("strips a UTF-8 BOM before the frontmatter", () => {
+  const file = join(scratch, "2026-12-10-fixture-note.md");
+  writeFileSync(file, `\uFEFF---\n${fields()}\n---\n\n${PARAGRAPH}\n${ENDING}\n`);
+  assert.deepEqual(rules(lint(file), "frontmatter"), []);
+});
+
+test("accepts ... as the frontmatter closer", () => {
+  const file = join(scratch, "2026-12-10-fixture-note.md");
+  writeFileSync(file, `---\n${fields()}\n...\n\n${PARAGRAPH}\n${ENDING}\n`);
+  assert.deepEqual(rules(lint(file), "frontmatter"), []);
+  assert.deepEqual(rules(lint(file), "series-links"), []);
+});
+
+test("distinguishes empty and non-mapping frontmatter from a missing block", () => {
+  for (const block of ["", "null\n"]) {
+    const file = join(scratch, "2026-12-10-fixture-note.md");
+    writeFileSync(file, `---\n${block}---\n\n${PARAGRAPH}\n${ENDING}\n`);
+    const findings = lint(file);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].message, "frontmatter is empty");
+  }
+
+  const nonMapping = join(scratch, "2026-12-10-fixture-note.md");
+  writeFileSync(nonMapping, `---\n- agent\n- 工程实践\n---\n\n${PARAGRAPH}\n${ENDING}\n`);
+  const findings = lint(nonMapping);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].message, "frontmatter must be a YAML mapping");
+});
+
 test("reports missing and invalid frontmatter blocks", () => {
   const missing = join(scratch, "2026-12-10-no-frontmatter.md");
   writeFileSync(missing, "正文没有 frontmatter。\n");
@@ -168,7 +239,7 @@ test("reports missing and invalid frontmatter blocks", () => {
   writeFileSync(thematicBreak, "---\n\n正文段落：有冒号，也有句号。\n\n---\n");
   const thematicFindings = lint(thematicBreak);
   assert.equal(thematicFindings.length, 1);
-  assert.equal(thematicFindings[0].message, "missing YAML frontmatter block");
+  assert.equal(thematicFindings[0].message, "frontmatter must be a YAML mapping");
 
   const invalid = writePost("2026-12-10-fixture-note.md", 'title: "unclosed', `${PARAGRAPH}\n${ENDING}`);
   const invalidFindings = rules(lint(invalid.file), "frontmatter");
