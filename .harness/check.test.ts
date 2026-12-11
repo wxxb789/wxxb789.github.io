@@ -11,6 +11,7 @@ import {
   resolveExecutable,
   runCli,
   runProcess,
+  typecheckCheck,
 } from "./check.ts";
 import type { CheckResult, CheckSpec, CheckStatus } from "./check.ts";
 
@@ -461,6 +462,27 @@ test("gitleaksCheck skips locally when missing and fails closed under CI=true", 
   const ci = await gitleaksCheck({ root: scratch, env: { PATH: "", CI: "true" } });
   assert.equal(ci.status, "FAIL");
   assert.match(ci.detail ?? "", /required in CI/);
+
+  // Even when a gitleaks binary is on PATH, a missing .gitleaks.toml must fail closed (P2).
+  const noConfigDir = join(scratch, "gitleaks-no-config");
+  const fakeBinDir = join(noConfigDir, "bin");
+  mkdirSync(fakeBinDir, { recursive: true });
+  const fakeExt = process.platform === "win32" ? ".cmd" : "";
+  const fakeGitleaks = join(fakeBinDir, `gitleaks${fakeExt}`);
+  writeFileSync(fakeGitleaks, process.platform === "win32" ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  let runnerCalled = false;
+  const missingConfig = await gitleaksCheck({
+    root: noConfigDir,
+    env: { PATH: fakeBinDir },
+    runner: async () => {
+      runnerCalled = true;
+      return { code: 0, signal: null, timedOut: false, stdout: "", stderr: "", ms: 0 };
+    },
+  });
+  assert.equal(missingConfig.status, "FAIL");
+  assert.equal(missingConfig.executed, false);
+  assert.equal(runnerCalled, false);
+  assert.match(missingConfig.detail ?? "", /missing \.gitleaks\.toml/);
 });
 
 test("lint-posts.ts fails a post with no frontmatter", () => {
@@ -477,24 +499,94 @@ test("lint-posts.ts fails a post with no frontmatter", () => {
   assert.match(result.stdout.toString("utf8"), /missing YAML frontmatter block/);
 });
 
-test("resolves executables with Bun.which and runs Windows .cmd scripts without EINVAL", async () => {
-  const dir = join(scratch, "executables");
+test("resolves executables with Bun.which and runs .cmd/shell scripts with spaces in paths and args (P1)", async () => {
+  const dir = join(scratch, "dir with spaces");
   mkdirSync(dir, { recursive: true });
   const ext = process.platform === "win32" ? ".cmd" : "";
-  const tool = join(dir, `echo-tool${ext}`);
-  writeFileSync(tool, process.platform === "win32" ? "@echo hello-from-cmd\r\n" : "#!/bin/sh\necho hello-from-sh\n", {
-    mode: 0o755,
-  });
+  const tool = join(dir, `echo tool${ext}`);
+  writeFileSync(
+    tool,
+    process.platform === "win32"
+      ? "@echo off\r\necho arg1=%~1\r\necho arg2=%~2\r\n"
+      : "#!/bin/sh\necho \"arg1=$1\"\necho \"arg2=$2\"\n",
+    { mode: 0o755 },
+  );
 
-  const resolved = resolveExecutable("echo-tool", { env: { Path: `"${dir}"` }, cwd: scratch });
+  const resolved = resolveExecutable("echo tool", { env: { Path: `"${dir}"` }, cwd: scratch });
   assert.equal(resolved, realpathSync.native(tool));
   assert.equal(resolveExecutable("absent-tool", { env: { Path: dir }, cwd: scratch }), null);
 
   if (resolved) {
-    const result = await runProcess(resolved, [], { cwd: scratch, timeoutMs: 15_000 });
+    const result = await runProcess(resolved, ["hello world", "second arg"], { cwd: scratch, timeoutMs: 15_000 });
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /hello-from-/);
+    assert.match(result.stdout, /arg1=hello world/);
+    assert.match(result.stdout, /arg2=second arg/);
   }
+});
+
+test("typecheckCheck runs tsc via Bun in a workspace path containing spaces (P1)", async () => {
+  const spacedRoot = join(scratch, "blog with spaces");
+  mkdirSync(join(spacedRoot, "node_modules"), { recursive: true });
+  symlinkSync(
+    join(ROOT, "node_modules", "typescript"),
+    join(spacedRoot, "node_modules", "typescript"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  writeFileSync(
+    join(spacedRoot, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { strict: true, noEmit: true, lib: ["ES2015"], types: [] }, include: ["ok.ts"] }),
+  );
+  writeFileSync(join(spacedRoot, "ok.ts"), "export const ok: number = 1;\n");
+
+  const pass = await typecheckCheck(spacedRoot);
+  assert.equal(pass.status, "PASS", `${pass.detail}: ${(pass.lines ?? []).join("\n")}`);
+
+  writeFileSync(join(spacedRoot, "ok.ts"), "export const ok: number = 'bad';\n");
+  const fail = await typecheckCheck(spacedRoot);
+  assert.equal(fail.status, "FAIL");
+}, 15_000);
+
+test("runProcess kills timed-out child process trees including descendants (P2)", async () => {
+  // Exercises real OS process-tree timeout + killTree (detached process group on Unix, taskkill /T on Windows).
+  const pidFile = join(scratch, "grandchild.pid");
+  const script = join(scratch, "spawn-grandchild.ts");
+  writeFileSync(
+    script,
+    [
+      'import { writeFileSync } from "node:fs";',
+      'const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 60_000)"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });',
+      `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+      "setInterval(() => {}, 60_000);",
+    ].join("\n"),
+  );
+
+  const result = await runProcess(process.execPath, [script], { cwd: scratch, timeoutMs: 1_500 });
+  assert.equal(result.timedOut, true);
+
+  const rawPid = readFileSync(pidFile, "utf8").trim();
+  const grandchildPid = Number(rawPid);
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, `unexpected grandchild pid: ${rawPid}`);
+
+  // Allow brief OS reaper settling after SIGKILL/taskkill before asserting the grandchild is dead.
+  let alive = true;
+  const deadline = performance.now() + 2_000;
+  while (performance.now() < deadline) {
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      alive = false;
+      break;
+    }
+    await Bun.sleep(50);
+  }
+  if (alive) {
+    try {
+      process.kill(grandchildPid, "SIGKILL");
+    } catch {
+      // Best-effort cleanup before failing assertion.
+    }
+  }
+  assert.equal(alive, false, `grandchild PID ${grandchildPid} survived runProcess timeout`);
 });
 
 const link = join(scratch, "repo-link");

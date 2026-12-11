@@ -13,8 +13,7 @@ print usage to stderr and exit `2` without running checks.
 
 All harness code (`.harness/check.ts`, `.harness/lint-posts.ts`,
 `.harness/*.test.ts`, and `.github/scripts/install-gitleaks.ts`) is strict
-TypeScript executed on Bun, using `Bun.YAML.parse`, `Bun.Glob`, `Bun.which`,
-and `Bun.spawn`.
+TypeScript executed on Bun, using `Bun.YAML.parse`, `Bun.Glob`, and `Bun.which`.
 
 ## Checks
 
@@ -57,7 +56,8 @@ patterns fail the build). `.harness/check.test.ts` guards `publish.config.yaml`.
 
 ## Platform & dependencies
 
-Bun `1.4.5+` on Windows or Linux. No shell spawning; child stdio uses temp
-files with `Bun.file().slice()` bounds, `windowsHide: true`, and `taskkill /T`
-on Windows timeouts. DevDependencies: `remark-parse`, `unified`, `typescript`,
-`@types/bun`. No waivers, no `--group`.
+Bun `1.4.5+` on Windows or Linux. Child processes use temp-file stdio with
+`Bun.file().slice()` bounds, `windowsHide: true`, detached process groups on
+Unix (`process.kill(-pid)`), and `taskkill /T` on Windows timeouts.
+DevDependencies: `remark-parse`, `unified`, `typescript`, `@types/bun`. No
+waivers, no `--group`.

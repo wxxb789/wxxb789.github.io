@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,7 +84,7 @@ export interface RunProcessOptions {
 
 const CHECKS: readonly CheckSpec[] = [
   { id: "lint-posts", title: "Lint posts", run: lintPostsCheck },
-  { id: "typecheck", title: "TypeScript typecheck", run: typecheckCheck },
+  { id: "typecheck", title: "TypeScript typecheck", run: () => typecheckCheck() },
   { id: "self-test", title: "Harness self-tests", run: selfTestCheck },
   { id: "eol", title: "Tracked text files use LF", run: eolCheck },
   { id: "lockfile-hygiene", title: "Lockfile hygiene", run: () => checkLockfiles() },
@@ -143,6 +145,11 @@ function killTree(pid: number): void {
   }
 }
 
+function quoteForCmd(argument: string): string {
+  // Double-quote every token and neutralize cmd.exe metacharacters (% and ") inside the command line.
+  return `"${argument.replaceAll('"', '""').replaceAll("%", "%%")}"`;
+}
+
 export async function runProcess(
   file: string,
   args: readonly string[],
@@ -154,48 +161,79 @@ export async function runProcess(
   const started = performance.now();
   let timedOut = false;
   let timer: Timer | undefined;
+  let fallback: Timer | undefined;
+  let stdoutFd = -1;
+  let stderrFd = -1;
 
   try {
-    const proc = Bun.spawn([file, ...args], {
-      cwd,
-      env,
-      stdin: "ignore",
-      stdout: Bun.file(stdoutPath),
-      stderr: Bun.file(stderrPath),
-      windowsHide: true,
-    });
+    stdoutFd = openSync(stdoutPath, "w");
+    stderrFd = openSync(stderrPath, "w");
+    let child: ChildProcess;
+    if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(file)) {
+      if ([file, ...args].some((part) => /[\r\n]/.test(part))) {
+        throw new Error("batch arguments cannot contain newlines");
+      }
+      const comspec = process.env.ComSpec || resolveExecutable("cmd.exe") || "cmd.exe";
+      const commandLine = `"${[file, ...args].map(quoteForCmd).join(" ")}"`;
+      child = spawn(comspec, ["/d", "/s", "/c", commandLine], {
+        cwd,
+        env,
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+        stdio: ["ignore", stdoutFd, stderrFd],
+      });
+    } else {
+      child = spawn(file, args, {
+        cwd,
+        env,
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        stdio: ["ignore", stdoutFd, stderrFd],
+      });
+    }
+    closeSync(stdoutFd);
+    closeSync(stderrFd);
+    stdoutFd = -1;
+    stderrFd = -1;
 
     const { promise: exited, resolve: done } = Promise.withResolvers<{
       code: number | null;
       signal: NodeJS.Signals | null;
+      setupError?: Error;
     }>();
     let settled = false;
-    const settle = (code: number | null, signal: NodeJS.Signals | null): void => {
+    const settle = (code: number | null, signal: NodeJS.Signals | null, setupError?: Error): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      done({ code, signal });
+      clearTimeout(fallback);
+      done({ code, signal, setupError });
     };
     timer = setTimeout(() => {
       timedOut = true;
-      killTree(proc.pid);
-      const fallback = setTimeout(() => settle(null, "SIGKILL"), 4_000);
+      if (child.pid !== undefined) killTree(child.pid);
+      fallback = setTimeout(() => settle(null, "SIGKILL"), 4_000);
       fallback.unref();
     }, timeoutMs);
-    void proc.exited.then((code) => settle(code, proc.signalCode as NodeJS.Signals | null));
+    child.once("error", (error) => settle(null, null, error));
+    child.once("close", (code, signal) => settle(code, signal));
 
-    const { code, signal } = await exited;
+    const { code, signal, setupError } = await exited;
     const [stdout, stderr] = await Promise.all([readBounded(stdoutPath), readBounded(stderrPath)]);
     return {
       code,
       signal,
       timedOut,
+      setupError,
       stdout,
       stderr,
       ms: Math.round(performance.now() - started),
     };
   } catch (error) {
+    if (stdoutFd !== -1) closeSync(stdoutFd);
+    if (stderrFd !== -1) closeSync(stderrFd);
     clearTimeout(timer);
+    clearTimeout(fallback);
     return {
       code: null,
       signal: null,
@@ -257,13 +295,13 @@ function lintPostsCheck(): CheckResult {
   return { status: "PASS", detail: result.summary };
 }
 
-async function typecheckCheck(): Promise<CheckResult> {
-  const tsc = resolveExecutable("tsc", {
-    env: { PATH: join(ROOT, "node_modules", ".bin") },
-    cwd: ROOT,
-  });
-  if (!tsc) return failed("tsc not found in node_modules/.bin (run pnpm install)", "", false);
-  const result = await runProcess(tsc, ["--project", join(ROOT, "tsconfig.json"), "--noEmit"], {
+export async function typecheckCheck(root = ROOT): Promise<CheckResult> {
+  const tscEntry = join(root, "node_modules", "typescript", "bin", "tsc");
+  if (!existsSync(tscEntry)) {
+    return failed("node_modules/typescript/bin/tsc not found (run pnpm install)", "", false);
+  }
+  const result = await runProcess(process.execPath, [tscEntry, "--project", join(root, "tsconfig.json"), "--noEmit"], {
+    cwd: root,
     timeoutMs: 120_000,
   });
   if (result.setupError) return failed(`could not start tsc: ${result.setupError.message}`, "", false);
@@ -365,7 +403,10 @@ export async function gitleaksCheck(options: GitleaksCheckOptions = {}): Promise
   }
   const args = ["detect", "--source", root, "--no-git", "--redact", "--no-banner"];
   const configPath = join(root, ".gitleaks.toml");
-  if (existsSync(configPath)) args.push("--config", configPath);
+  if (!existsSync(configPath)) {
+    return failed("missing .gitleaks.toml (required by harness-standard §12)", "", false);
+  }
+  args.push("--config", configPath);
   const result = await runner(gitleaks, args, { cwd: root, timeoutMs: 120_000 });
   if (result.setupError) return failed(`could not start gitleaks: ${result.setupError.message}`, "", false);
   if (result.timedOut) return failed("gitleaks timed out after 120s", `${result.stdout}\n${result.stderr}`);
