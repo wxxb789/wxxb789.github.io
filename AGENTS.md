@@ -21,7 +21,7 @@ publish: false
 | `BRIEF.md` | 系列与选题：写几篇、每篇写什么、素材够不够 |
 | `publish.config.yaml` | 站点配置（title / origin / exclude） |
 | `.publish-set.json` | 发布集，`review` 生成，需提交 |
-| `scripts/lint-posts.mjs` | 成稿机械检查（先 `pnpm install`；依赖 `yaml` / `remark-parse` / `unified`，`node` ≥22）：error 拦发布，warning 是启发式提示 |
+| `.harness/` | 仓库 harness，单一门禁 `pnpm run check`（成稿 lint、自测、行尾检查；先 `pnpm install`）。检查项与 CI 接线见 `.harness/README.md` |
 | `package.json` / `pnpm-lock.yaml` | lint 依赖与锁文件；`packageManager` 固定 pnpm 12.26.0，CI 用 `pnpm install --frozen-lockfile` 安装 |
 | `README.md` | 仓库说明与生成器 pin（`anc` v0.0.5；完整 SHA 只在 workflow 的 `uses:` 行）。不进站点 |
 
@@ -35,8 +35,8 @@ publish: false
 1. **归集事实**：素材来自 owner 对话、`~/claw/tasks/<date>/<task>/` 下的 run-log / ledger / 报告、ob-flow 笔记。先把数字、时间、命令、事件先后整理成事实清单，每个数字标出处；冲突照实写冲突，不替 owner 择一。素材里缺 owner 的第一人称经历时（`WRITING.md` 第 1 节第 5 项），先向 owner 问两三个具体问题，回答原样记进清单，标「owner 原话」；正文里的「我」只从这里取。
 2. **定系列与选题**：按 `BRIEF.md` 确认这一篇承担哪个决定、属于哪个系列、素材够不够、要不要拆篇。三问答不出就停，不写。
 3. **写稿**：事实清单 + `BRIEF.md` + `WRITING.md` 全文一起给模型，一次出稿。标题先出 3 个候选（附承诺与兑现表），由 owner 选。
-4. **核对**：逐条数字回源比对；跑 `WRITING.md` 第 11 节自检；`markdownlint-cli2` 过一遍；先 `pnpm install --frozen-lockfile`，再跑 `node scripts/lint-posts.mjs posts/<file>.md`（依赖有 `.test.mjs`：`node --test scripts/lint-posts.test.mjs`），error 必须清零，warning 逐条判断（段长、单句段、用词表等是启发式，可能误报）。CI 对每次 push 新增或修改的文章跑同一检查（改名按新增 + 删除算，新路径照样检查），有 error 就不部署；本地改完也要先跑一遍。跨材料推出的新视角，正文要在同一句里交代依据。
-5. **构建**：commit → `node ~/repos/anc/bin/anc.mjs build --content . --out dist` → 读 `content-report.json`（`dropped` 里只该有配置文件与 `scripts/` 工具脚本（`not-markdown`）、被 `exclude` 挡下的根目录文档（`excluded-by-pattern`；README 记为 `repository-readme`），以及正文引用的图片——图片记为 `not-markdown`，但照常作为资源发布）。
+4. **核对**：逐条数字回源比对；跑 `WRITING.md` 第 11 节自检；`markdownlint-cli2` 过一遍；先 `pnpm install --frozen-lockfile`，再跑 `pnpm run check`，error 必须清零，warning 逐条判断（段长、单句段、用词表等是启发式，可能误报）。CI 在 PR 与 push 上跑同一个 `pnpm run check`，有 error 就不部署；本地改完也要先跑一遍。跨材料推出的新视角，正文要在同一句里交代依据。
+5. **构建**：commit → `node ~/repos/anc/bin/anc.mjs build --content . --out dist` → 读 `content-report.json`（`dropped` 里只该有配置文件、被 `exclude` 挡下的根目录文档（`excluded-by-pattern`；README 记为 `repository-readme`），以及正文引用的图片——图片记为 `not-markdown`，但照常作为资源发布；`.harness/` 以点开头，walk 在查 `exclude` 之前就整目录剪掉，所以不会出现在报告里，也不要把它写进 `exclude`——零命中的 pattern 会让构建失败）。
 6. **发布**：owner 已授权直接推。`git push origin main` 触发 GitHub Pages 部署，用 `gh run watch` 看结论，部署后回读线上页面确认标题与正文。
 
 ## 模型

@@ -41,8 +41,8 @@ origin: "https://wxxb789.github.io/"
 # Nothing under posts/ is listed: that directory is the site. Nothing for
 # .github/ either, or any other dot-name. The walk prunes every name that
 # starts with a dot before a pattern is consulted, so `".github/**"` would
-# match zero files and stop the build — `.github/`, `.git/`, `.gitignore` and
-# `.publish-set.json` are already structurally unpublished.
+# match zero files and stop the build — `.github/`, `.harness/`, `.git/`,
+# `.gitignore` and `.publish-set.json` are already structurally unpublished.
 #
 # Do not add "dist/**". A fresh checkout has no dist/ — .gitignore keeps it out
 # of git — so on CI, and on anyone's first clone, the pattern matches zero files
@@ -53,7 +53,6 @@ origin: "https://wxxb789.github.io/"
 # not want published.
 exclude:
   - "*.md"       # the repository's own documents, at the root only
-  - "scripts/**" # build tooling is not prose; matches lint-posts.mjs today
 
 # A single note can also withhold itself, which no glob can re-include:
 #

@@ -36,30 +36,12 @@ jobs:
       - name: Install lint dependencies
         run: pnpm install --frozen-lockfile
 
-      # `AM`, not `A`: an edit to an existing post reaches readers through the
-      # same deploy as a new one, and linting only additions let every later
-      # edit skip the gate the post passed once at birth. `--no-renames` turns a
-      # rename into a delete plus an add, so the new path is linted instead of
-      # being classified `R` and filtered out; `core.quotePath=false` keeps a
-      # non-ASCII filename as itself rather than as a quoted octal escape. The
-      # diff's output is captured with `$(…)` rather than `< <(…)` so a failing
-      # git command stops the step instead of looking like "no posts".
-      - name: Lint posts added or modified by this push
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          if [ -z "${BEFORE:-}" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            echo "no push base to diff against; skipping post lint"
-            exit 0
-          fi
-          changed=$(git -c core.quotePath=false diff --no-renames --name-only --diff-filter=AM "$BEFORE" HEAD -- 'posts/*.md')
-          if [ -z "$changed" ]; then
-            echo "no posts added or modified by this push"
-            exit 0
-          fi
-          mapfile -t posts <<< "$changed"
-          node scripts/lint-posts.mjs "${posts[@]}"
+      # One gate for every push: the harness lints all posts (not only the ones
+      # this push touched), runs its self-tests, and checks index line endings.
+      # Naming an individual check here breaks the parity assertion in
+      # .harness/check.test.mjs.
+      - name: Run the harness gate
+        run: pnpm run check
 
       # The generator is this pin: v0.0.5 (cb6e51c), bumped from v0.0.3 (8552f12).
       # 0.0.5 renders diagrams with pele at build time — the mermaid dependency
