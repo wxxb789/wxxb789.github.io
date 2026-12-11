@@ -1,0 +1,11 @@
+title = "blog gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude generated or installed third-party trees"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+]

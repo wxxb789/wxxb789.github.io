@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
-import { lintPost } from "./lint-posts.mjs";
+import { afterAll, test } from "bun:test";
+import { lintPost } from "./lint-posts.ts";
+import type { LintFinding } from "./lint-posts.ts";
 
 const PUBLISHED = new Set(["fixture-note", "previous-note", "next-note", "side-note"]);
 const PARAGRAPH = "这一段正文用来说明解析器如何检查链接与标题，读起来没有额外的提醒，长度也落在段落上限之内。";
@@ -14,9 +15,19 @@ const ENDING = [
 ].join("\n");
 const scratch = mkdtempSync(join(tmpdir(), "lint-posts-"));
 
-after(() => rmSync(scratch, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
 
-function fields(overrides = {}) {
+interface FieldOverrides {
+  title?: string;
+  slug?: string;
+  language?: string;
+  description?: string;
+  tags?: string;
+}
+
+function fields(overrides: FieldOverrides = {}): string {
   const values = {
     title: 'title: "测试标题"',
     slug: "slug: fixture-note",
@@ -28,17 +39,17 @@ function fields(overrides = {}) {
   return Object.values(values).join("\n");
 }
 
-function writePost(name, frontmatter, body) {
+function writePost(name: string, frontmatter: string, body: string): { file: string; firstBodyLine: number } {
   const file = join(scratch, name);
   writeFileSync(file, `---\n${frontmatter}\n---\n\n${body}\n`);
   return { file, firstBodyLine: frontmatter.split("\n").length + 4 };
 }
 
-function lint(file) {
+function lint(file: string): LintFinding[] {
   return lintPost(file, PUBLISHED);
 }
 
-function rules(findings, rule) {
+function rules(findings: readonly LintFinding[], rule: string): LintFinding[] {
   return findings.filter((finding) => finding.rule === rule);
 }
 
@@ -102,10 +113,10 @@ test("flags a prose link and a heading question on their own lines", () => {
   const links = rules(findings, "internal-link");
   const headings = rules(findings, "question-heading");
   assert.equal(links.length, 1);
-  assert.equal(links[0].line, firstBodyLine + 2);
-  assert.match(links[0].message, /\/notes\/missing-note\//);
+  assert.equal(links[0]?.line, firstBodyLine + 2);
+  assert.match(links[0]?.message ?? "", /\/notes\/missing-note\//);
   assert.equal(headings.length, 1);
-  assert.equal(headings[0].line, firstBodyLine);
+  assert.equal(headings[0]?.line, firstBodyLine);
 });
 
 test("resolves reference links before checking their target", () => {
@@ -120,8 +131,8 @@ test("resolves reference links before checking their target", () => {
   const findings = lint(file);
   const links = rules(findings, "internal-link");
   assert.equal(links.length, 1);
-  assert.equal(links[0].line, firstBodyLine);
-  assert.match(links[0].message, /missing-note/);
+  assert.equal(links[0]?.line, firstBodyLine);
+  assert.match(links[0]?.message ?? "", /missing-note/);
 });
 
 test("ignores query strings and fragments when matching /notes/ targets", () => {
@@ -148,7 +159,7 @@ test("finds words split by inline emphasis", () => {
   const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
   const hits = rules(lint(file), "escalation-word");
   assert.equal(hits.length, 1);
-  assert.match(hits[0].message, /本质上/);
+  assert.match(hits[0]?.message ?? "", /本质上/);
 });
 
 test("skips non-leading-pipe tables", () => {
@@ -217,14 +228,14 @@ test("distinguishes empty and non-mapping frontmatter from a missing block", () 
     writeFileSync(file, `---\n${block}---\n\n${PARAGRAPH}\n${ENDING}\n`);
     const findings = lint(file);
     assert.equal(findings.length, 1);
-    assert.equal(findings[0].message, "frontmatter is empty");
+    assert.equal(findings[0]?.message, "frontmatter is empty");
   }
 
   const nonMapping = join(scratch, "2026-12-10-fixture-note.md");
   writeFileSync(nonMapping, `---\n- agent\n- 工程实践\n---\n\n${PARAGRAPH}\n${ENDING}\n`);
   const findings = lint(nonMapping);
   assert.equal(findings.length, 1);
-  assert.equal(findings[0].message, "frontmatter must be a YAML mapping");
+  assert.equal(findings[0]?.message, "frontmatter must be a YAML mapping");
 });
 
 test("reports missing and invalid frontmatter blocks", () => {
@@ -232,19 +243,19 @@ test("reports missing and invalid frontmatter blocks", () => {
   writeFileSync(missing, "正文没有 frontmatter。\n");
   const missingFindings = lint(missing);
   assert.equal(missingFindings.length, 1);
-  assert.equal(missingFindings[0].rule, "frontmatter");
-  assert.equal(missingFindings[0].message, "missing YAML frontmatter block");
+  assert.equal(missingFindings[0]?.rule, "frontmatter");
+  assert.equal(missingFindings[0]?.message, "missing YAML frontmatter block");
 
   const thematicBreak = join(scratch, "2026-12-10-thematic-break.md");
   writeFileSync(thematicBreak, "---\n\n正文段落：有冒号，也有句号。\n\n---\n");
   const thematicFindings = lint(thematicBreak);
   assert.equal(thematicFindings.length, 1);
-  assert.equal(thematicFindings[0].message, "frontmatter must be a YAML mapping");
+  assert.equal(thematicFindings[0]?.message, "frontmatter must be a YAML mapping");
 
   const invalid = writePost("2026-12-10-fixture-note.md", 'title: "unclosed', `${PARAGRAPH}\n${ENDING}`);
   const invalidFindings = rules(lint(invalid.file), "frontmatter");
   assert.equal(invalidFindings.length, 1);
-  assert.match(invalidFindings[0].message, /invalid YAML frontmatter/);
+  assert.match(invalidFindings[0]?.message ?? "", /invalid YAML frontmatter/);
 });
 
 test("accepts CRLF frontmatter", () => {

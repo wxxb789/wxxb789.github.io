@@ -1,86 +1,63 @@
 # Harness
 
-The harness is one command. It resolves this repository from its own path, so it
-works from the repo root, a subdirectory, or `$TEMP`.
+Single entrypoint, CWD-independent (works from repo root, subdir, or `$TEMP`):
 
 ```bash
 pnpm install --frozen-lockfile
 bun run .harness/check.ts
 ```
 
-`package.json` owns the pointer: `"check": "bun run .harness/check.ts"`.
-`bun run .harness/check.ts`, `--list`, and `--json` are equivalent entrypoints
-for tools; `--json` prints one object
-(`{"schema_version": 1, "ok": bool, "partial": [...], "checks": [...]}`) and
-suppresses the human report. Unknown arguments print usage to stderr and exit
-`2`, running nothing.
+`package.json` owns `"check": "bun run .harness/check.ts"`. Supports `--list`
+and `--json` (`{"schema_version": 1, "ok", "partial", "checks"}`). Unknown args
+print usage to stderr and exit `2` without running checks.
 
-The runner and its tests are strict TypeScript (`.harness/check.ts`,
-`.harness/check.test.ts`) executed by Bun. The post linter stays
-`.harness/lint-posts.mjs`; the runner starts it with the same Bun binary.
+All harness code (`.harness/check.ts`, `.harness/lint-posts.ts`,
+`.harness/*.test.ts`, and `.github/scripts/install-gitleaks.ts`) is strict
+TypeScript executed on Bun, using `Bun.YAML.parse`, `Bun.Glob`, and `Bun.which`.
 
 ## Checks
 
-| id | what it proves |
-|---|---|
-| `lint-posts` | Every file in `posts/` passes `.harness/lint-posts.mjs`: frontmatter shape, internal `/notes/<slug>/` links, and the WRITING.md heuristics. Errors fail; warnings print and do not. |
-| `self-test` | `bun test` on `.harness/lint-posts.test.mjs` and `.harness/check.test.ts` passes, including the must-fail lint fixtures, CWD independence, `--json` schema, and the real-YAML CI-parity assertions. |
-| `eol` | `git ls-files --eol` reports no `i/crlf` or `i/mixed` tracked file. Needs `git` on `PATH`; without it the check is `SKIP`, which is a failure because every check is required. |
+| id | required | what it proves |
+|---|---|---|
+| `lint-posts` | yes | In-process `lintPosts()` over `posts/`: frontmatter, `/notes/<slug>/` links, and `WRITING.md` rules. |
+| `typecheck` | yes | `tsc --project tsconfig.json --noEmit` passes under `strict`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`. |
+| `self-test` | yes | `bun test` on `.harness/*.test.ts`: lint fixtures, fail-closed checks, lockfile/gitleaks tests, and YAML CI parity. |
+| `eol` | yes | `git ls-files --eol` returns `>0` tracked files with zero `i/crlf` or `i/mixed` entries. |
+| `lockfile-hygiene` | yes | `pnpm-lock.yaml` / `bun.lock` contains no corporate mirrors, non-npmjs tarballs, or `sha1-` hashes. |
+| `gitleaks` | CI only | `gitleaks detect --no-git` with `.gitleaks.toml`. Optional `SKIP` locally if absent; `FAIL` under `CI=true`. |
 
-Checks run serially in the order above. Timing is printed slowest first, and
-failure output is capped per check.
-
-## Tests and typecheck
+## Running tests directly
 
 ```bash
-bun test ./.harness/check.test.ts
+bun test ./.harness/check.test.ts ./.harness/lint-posts.test.ts
 pnpm run typecheck
 ```
 
-Keep the `./` prefix. Bun treats a bare `.harness/check.test.ts` argument as a
-discovery filter and searches no dot-directories, so it matches no file; an
-explicit `./.harness/...` path is read. `bun test` with no arguments discovers
-nothing under `.harness/` for the same reason. The gate's `self-test` check
-passes absolute paths.
-
-`pnpm run typecheck` runs `tsc --project tsconfig.json` against `.harness/**/*.ts`
-under `strict`, `noUncheckedIndexedAccess`, and `verbatimModuleSyntax`.
-`tsconfig.json` is in the `lint-pr.yml` path filter.
+Keep the `./` prefix: Bun skips dot-directories during bare discovery.
 
 ## Statuses and exit codes
 
-`PASS`, `FAIL`, `SKIP`, `BOUNDARY`. All three checks are required, so any
-non-`PASS` status fails the gate. A skip on an explicitly optional check would
-print `GATE: PASS (partial: <ids>)`; this repo declares none. Zero executed
-checks fail. Exit `0` = pass, `1` = check failure, `2` = bad invocation or the
-harness itself could not run.
+`PASS`, `FAIL`, `SKIP`, `BOUNDARY`. Required checks rewrite non-`PASS` to
+`FAIL`. Optional `SKIP`/`BOUNDARY` emits `GATE: PASS (partial: <ids>)`. Zero
+executed checks always fail closed (`GATE: FAIL`, exit `1`). Exit `0` pass,
+`1` failure, `2` usage/setup error.
 
-## CI wiring
+## CI wiring & dot-directory exclusion
 
-`.github/workflows/lint-pr.yml` (pull requests) and
-`.github/workflows/publish.yml` (push to `main`) install with
-`pnpm install --frozen-lockfile` and add Bun through
-`oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2`. Both then run
-three steps: `bun run .harness/check.ts`, `bun test ./.harness/check.test.ts`,
-and `pnpm run typecheck`. Neither workflow names `lint-posts` directly;
-`.harness/check.test.ts` parses both YAML files and fails when the gate is
-disabled, made failure-tolerant, or replaced with an individual check.
+`.github/workflows/lint-pr.yml` and `.github/workflows/publish.yml` pin every
+third-party `uses:` to a 40-char commit SHA, pin `bun-version: 1.4.5`, install
+`gitleaks`, and run `bun run .harness/check.ts` once. `.harness/check.test.ts`
+parses both workflows with `Bun.YAML.parse` and fails on disabled jobs/steps,
+unpinned actions, `bun-version: latest`, or restated check steps.
 
-## Dot directories and the site build
+`anc` prunes dot-directories before checking `publish.config.yaml`, so
+`.harness/` is never published and must never appear in `exclude` (zero-match
+patterns fail the build). `.harness/check.test.ts` guards `publish.config.yaml`.
 
-`.harness/` starts with a dot, and `anc` prunes every dot-prefixed directory
-before it consults `publish.config.yaml`. The directory is therefore never part
-of the site walk, is absent from `content-report.json`, and must never appear in
-`exclude`: a pattern matching zero files is a fatal build error. The old
-`scripts/**` pattern was deleted for the same reason once `scripts/` moved here.
-`.harness/check.test.ts` parses `publish.config.yaml` and fails when `exclude`
-names a dot directory or `scripts/**`.
+## Platform & dependencies
 
-## Platform and dependencies
-
-Bun 1.4 or newer, Windows or Linux. The runner spawns argv arrays only (no
-shell), resolves `git` through `PATHEXT`, normalizes child CRLF to LF, and kills
-a timed-out process tree with `taskkill /T` on Windows. The lint checks use the
-repo's site devDependencies (`yaml`, `remark-parse`, `unified`); `typescript` and
-`@types/bun` exist only for `pnpm run typecheck`. Tier A: no waivers, no groups,
-no `lib/`.
+Bun `1.4.5+` on Windows or Linux. Child processes use temp-file stdio with
+`Bun.file().slice()` bounds, `windowsHide: true`, detached process groups on
+Unix (`process.kill(-pid)`), and `taskkill /T` on Windows timeouts.
+DevDependencies: `remark-parse`, `unified`, `typescript`, `@types/bun`. No
+waivers, no `--group`.
