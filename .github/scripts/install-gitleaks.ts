@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // SHA-256 values from the checksums asset attached to this exact release:
@@ -34,8 +34,13 @@ const binary = join(destination, "gitleaks");
 mkdirSync(destination, { recursive: true });
 
 function installedVersion(): string | null {
-  const probe = Bun.spawnSync([binary, "version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-  return probe.exitCode === 0 ? probe.stdout.toString("utf8").trim() : null;
+  if (!existsSync(binary)) return null;
+  try {
+    const probe = Bun.spawnSync([binary, "version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    return probe.exitCode === 0 ? probe.stdout.toString("utf8").trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 if (installedVersion() !== VERSION) {
