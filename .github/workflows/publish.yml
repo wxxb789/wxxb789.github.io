@@ -33,15 +33,25 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: latest
+
       - name: Install lint dependencies
         run: pnpm install --frozen-lockfile
 
       # One gate for every push: the harness lints all posts (not only the ones
       # this push touched), runs its self-tests, and checks index line endings.
-      # Naming an individual check here breaks the parity assertion in
-      # .harness/check.test.mjs.
+      # The parity assertion in .harness/check.test.ts fails if this step is
+      # disabled, made failure-tolerant, or replaced with an individual check.
       - name: Run the harness gate
-        run: pnpm run check
+        run: bun run .harness/check.ts
+
+      - name: Run the harness test file
+        run: bun test ./.harness/check.test.ts
+
+      - name: Typecheck the harness
+        run: pnpm run typecheck
 
       # The generator is this pin: v0.0.5 (cb6e51c), bumped from v0.0.3 (8552f12).
       # 0.0.5 renders diagrams with pele at build time — the mermaid dependency
