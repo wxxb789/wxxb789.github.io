@@ -12,7 +12,7 @@ publish: false
 
 这份文件管一篇成稿怎么写。写不写、核心主张是什么、属于哪个系列、文末上文/下文/旁支怎么接，看 `BRIEF.md`；流水线、模型与发布，看 `AGENTS.md`。
 
-读者是执行写稿的模型。标 〔lint〕 的条目由 `node scripts/lint-posts.mjs` 机械检查：error 拦发布，warning 要逐条处理；其余靠第 11 节自检。lint 只设上限，不设下限：任何「至少 N 处」都会被写成套路，所以本文件不给修辞、口语词或链接定配额。
+读者是执行写稿的模型。标 〔lint〕 的条目由 `pnpm run check` 里的 `lint-posts` 检查：error 拦发布，warning 要逐条处理；其余靠第 11 节自检。lint 只设上限，不设下限：任何「至少 N 处」都会被写成套路，所以本文件不给修辞、口语词或链接定配额。
 
 ## 0. 声音
 
@@ -166,7 +166,7 @@ publish: false
 
 每条写出 PASS 或 FAIL，附证据（原句或行号）。任一 FAIL 就退回修改；素材不够就停下问 owner，不编句子补洞。全部 PASS 才算写完。
 
-1. 先 `pnpm install`，再 `node scripts/lint-posts.mjs posts/<file>.md`：error 为 0；每条 warning 要么改掉，要么写出保留理由。落在第 10 节硬锁句上的 warning 默认保留，理由写「人工硬锁」。
+1. 先 `pnpm install`，再 `pnpm run check`（单篇可跑 `node .harness/lint-posts.mjs posts/<file>.md`）：error 为 0；每条 warning 要么改掉，要么写出保留理由。落在第 10 节硬锁句上的 warning 默认保留，理由写「人工硬锁」。
 2. 第一人称：列出正文里每一处「我」的经历和判断，各自对应事实清单里哪条 owner 原话。对应不上的删。
 3. 开头：第一段说清发生了什么（或这东西是什么）和为什么写；入口与同系列上一篇不同；没有预告式承诺，没有卖焦虑。
 4. 承诺：用一句话说出读者读完会改的那个选择，指出正文哪一节兑现它。

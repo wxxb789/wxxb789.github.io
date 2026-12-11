@@ -4,11 +4,12 @@ on:
   pull_request:
     paths:
       - "posts/**"
-      - "scripts/lint-posts.mjs"
-      - "scripts/lint-posts.test.mjs"
+      - ".harness/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "publish.config.yaml"
+      - ".github/workflows/publish.yml"
       - ".github/workflows/lint-pr.yml"
 
 permissions:
@@ -30,8 +31,8 @@ jobs:
       - name: Install lint dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint all posts
-        run: node scripts/lint-posts.mjs
-
-      - name: Test lint rules
-        run: node --test scripts/lint-posts.test.mjs
+      # The gate owns every check: post lint, harness self-tests, and line
+      # endings. Adding a step here that names an individual check breaks the
+      # parity assertion in .harness/check.test.mjs.
+      - name: Run the harness gate
+        run: pnpm run check

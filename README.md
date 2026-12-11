@@ -19,10 +19,10 @@ checkout at that commit. To move the pin, change that line, read the generator's
 ## What is published
 
 Only `posts/`. `publish.config.yaml` excludes the repository's root-level
-documents (`*.md`) and `scripts/**`; `.github/` and the other dot-names are
-pruned by the generator before any pattern is consulted, so they need no rule —
-and a rule naming them would match zero files and fail the build. The public set
-is the slugs listed in `.publish-set.json`; a release build refuses to run when
+documents (`*.md`); `.github/`, `.harness/`, and the other dot-names are pruned
+by the generator before any pattern is consulted, so they need no rule — and a
+rule naming them would match zero files and fail the build. The public set is
+the slugs listed in `.publish-set.json`; a release build refuses to run when
 that file disagrees with what the sources publish.
 
 ## Feed
