@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = realpathSync.native(dirname(HARNESS_DIR));
@@ -36,20 +36,39 @@ const CHECKS = [
   { id: "eol", title: "Tracked text files use LF", run: eolCheck },
 ];
 
-function resolveExecutable(name) {
-  const windows = process.platform === "win32";
-  const dirs = (process.env.PATH ?? "").split(windows ? ";" : ":").filter(Boolean);
-  const extensions = windows ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
-  for (const dir of dirs) {
-    for (const extension of extensions) {
-      const candidate = join(dir, `${name}${extension}`);
-      try {
-        if (!statSync(candidate).isFile()) continue;
-        if (!windows) accessSync(candidate, constants.X_OK);
-        return realpathSync.native(candidate);
-      } catch {
-        // Not in this PATH entry; keep searching.
-      }
+function environmentValue(env, name, caseInsensitive) {
+  if (!caseInsensitive) return env[name];
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : env[key];
+}
+
+export function resolveExecutable(name, options = {}) {
+  const { env = process.env, platform = process.platform, cwd = process.cwd() } = options;
+  const windows = platform === "win32";
+  const extensions = windows
+    ? (environmentValue(env, "PATHEXT", true) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
+    : [];
+  const candidates = [];
+  const addCandidates = (base) => {
+    candidates.push(base);
+    if (!windows || /\.[^./\\]+$/.test(base)) return;
+    for (const extension of extensions) candidates.push(`${base}${extension}`);
+  };
+
+  if (/[\\/]/.test(name)) {
+    addCandidates(resolve(cwd, name));
+  } else {
+    const pathValue = environmentValue(env, "PATH", windows) ?? "";
+    for (const dir of pathValue.split(windows ? ";" : ":").filter(Boolean)) addCandidates(join(dir, name));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      if (!windows) accessSync(candidate, constants.X_OK);
+      return realpathSync.native(candidate);
+    } catch {
+      // Not in this PATH entry; keep searching.
     }
   }
   return null;
@@ -315,6 +334,10 @@ export async function runCli(argv, options = {}) {
   const results = [];
   for (const check of checks) {
     const result = await execute(check);
+    if (result.status !== "PASS" && result.status !== "FAIL" && !optionalIds.has(result.id)) {
+      result.detail = `${result.status} (required): ${result.detail.trim() || "no reason given"}`;
+      result.status = "FAIL";
+    }
     results.push(result);
     if (!json) {
       stdout(`${result.status.padEnd(7)}${result.title} (${result.detail}) [${seconds(result.ms)}]\n`);
@@ -324,7 +347,7 @@ export async function runCli(argv, options = {}) {
     }
   }
 
-  const failures = results.filter((result) => result.status !== "PASS" && !optionalIds.has(result.id));
+  const failures = results.filter((result) => result.status === "FAIL");
   const partial = results
     .filter((result) => (result.status === "SKIP" || result.status === "BOUNDARY") && optionalIds.has(result.id))
     .map((result) => result.id);
@@ -353,6 +376,19 @@ export async function runCli(argv, options = {}) {
   return ok ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function canonicalPath(path) {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  return canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(import.meta.url));
+}
+
+if (isDirectRun()) {
   process.exitCode = await runCli(process.argv.slice(2));
 }

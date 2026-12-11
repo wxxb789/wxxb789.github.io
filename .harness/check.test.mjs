@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
-import { runCli } from "./check.mjs";
+import { resolveExecutable, runCli } from "./check.mjs";
 
 const HARNESS = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(HARNESS);
@@ -50,14 +50,59 @@ function delayedFixture(id, status, ms) {
   };
 }
 
-function workflowRuns(document) {
-  const runs = [];
+function readWorkflow(name) {
+  return parseYaml(readFileSync(join(ROOT, ".github", "workflows", name), "utf8"));
+}
+
+function literalBoolean(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return null;
+  const compact = value.replace(/\s+/g, "").toLowerCase();
+  if (compact === "true" || compact === "${{true}}") return true;
+  if (compact === "false" || compact === "${{false}}") return false;
+  return null;
+}
+
+function isGateCommand(command) {
+  return (
+    typeof command === "string" &&
+    (/\bpnpm run check\b/.test(command) || /\bnode \.harness\/check\.mjs\b/.test(command))
+  );
+}
+
+function gateViolations(document) {
+  const violations = [];
+  let gateSteps = 0;
+  for (const [jobId, job] of Object.entries(document.jobs ?? {})) {
+    if (literalBoolean(job?.if) === false) violations.push(`job ${jobId} is disabled`);
+    const steps = Array.isArray(job?.steps) ? job.steps : [];
+    const jobGateSteps = steps.filter((step) => isGateCommand(step?.run));
+    if (jobGateSteps.length > 0) {
+      gateSteps += jobGateSteps.length;
+      if (literalBoolean(job?.["continue-on-error"]) === true) violations.push(`job ${jobId} ignores gate failure`);
+    }
+    steps.forEach((step, index) => {
+      const label = `job ${jobId} step ${index + 1}`;
+      if (literalBoolean(step?.if) === false) violations.push(`${label} is disabled`);
+      if (isGateCommand(step?.run) && literalBoolean(step?.["continue-on-error"]) === true) {
+        violations.push(`${label} ignores gate failure`);
+      }
+      if (typeof step?.run === "string" && /lint-posts|node --test|check\.test\.mjs/.test(step.run)) {
+        violations.push(`${label} restates a check`);
+      }
+    });
+  }
+  if (gateSteps === 0) violations.push("no step calls the gate");
+  return violations;
+}
+
+function firstGateStep(document) {
   for (const job of Object.values(document.jobs ?? {})) {
     for (const step of job?.steps ?? []) {
-      if (typeof step?.run === "string") runs.push(step.run);
+      if (isGateCommand(step?.run)) return step;
     }
   }
-  return runs;
+  return null;
 }
 
 test("resolves the repo root from its own file in any cwd", () => {
@@ -151,6 +196,87 @@ test("zero checks and zero executed checks fail", async () => {
   assert.match(skipped.out(), /GATE: FAIL \(no check executed\)/);
 });
 
+test("rewrites required SKIP and BOUNDARY statuses to FAIL before reporting", async () => {
+  for (const status of ["SKIP", "BOUNDARY"]) {
+    const stream = capture();
+    const code = await runCli([], {
+      checks: [fixture("live", "PASS"), fixture("missing", status, { executed: false })],
+      stdout: stream.stdout,
+      stderr: stream.stderr,
+      title: "fixture",
+    });
+    assert.equal(code, 1, status);
+    assert.match(
+      stream.out(),
+      new RegExp(`FAIL\\s+missing fixture \\(${status} \\(required\\): missing detail\\)`),
+      status,
+    );
+    assert.match(stream.out(), /1 passed, 1 failed, 0 skipped/, status);
+    assert.match(stream.out(), /GATE: FAIL/, status);
+  }
+});
+
+test("--json reports rewritten required statuses and their original reason", async () => {
+  const stream = capture();
+  const code = await runCli(["--json"], {
+    checks: [fixture("optional", "SKIP"), fixture("required", "SKIP", { executed: false })],
+    optional: ["optional"],
+    stdout: stream.stdout,
+    stderr: stream.stderr,
+  });
+  assert.equal(code, 1);
+  const payload = JSON.parse(stream.out());
+  assert.equal(payload.ok, false);
+  assert.deepEqual(payload.partial, ["optional"]);
+  assert.deepEqual(
+    payload.checks.map((check) => [check.id, check.status]),
+    [
+      ["optional", "SKIP"],
+      ["required", "FAIL"],
+    ],
+  );
+  assert.match(payload.checks[1].detail, /^SKIP \(required\): required detail$/);
+});
+
+test("zero executed checks fail closed even when every check is optional", async () => {
+  const human = capture();
+  const code = await runCli([], {
+    checks: [fixture("optional", "SKIP", { executed: false })],
+    optional: ["optional"],
+    stdout: human.stdout,
+    stderr: human.stderr,
+  });
+  assert.equal(code, 1);
+  assert.match(human.out(), /0 passed, 0 failed, 1 skipped/);
+  assert.match(human.out(), /GATE: FAIL \(no check executed\)/);
+
+  const json = capture();
+  assert.equal(
+    await runCli(["--json"], {
+      checks: [fixture("optional", "SKIP", { executed: false })],
+      optional: ["optional"],
+      stdout: json.stdout,
+      stderr: json.stderr,
+    }),
+    1,
+  );
+  const payload = JSON.parse(json.out());
+  assert.equal(payload.ok, false);
+  assert.deepEqual(payload.partial, ["optional"]);
+});
+
+test("an optional check that fails still fails the gate", async () => {
+  const stream = capture();
+  const code = await runCli([], {
+    checks: [fixture("optional", "FAIL")],
+    optional: ["optional"],
+    stdout: stream.stdout,
+    stderr: stream.stderr,
+  });
+  assert.equal(code, 1);
+  assert.match(stream.out(), /GATE: FAIL/);
+});
+
 test("human report prints slowest-first timing and a partial gate", async () => {
   const stream = capture();
   const code = await runCli([], {
@@ -190,21 +316,78 @@ test("lint-posts fails a post with no frontmatter", () => {
   assert.match(result.stdout, /missing YAML frontmatter block/);
 });
 
-test("both workflows call the single harness gate without restating checks", () => {
+test("resolves executables with case-insensitive Windows env names and explicit paths", () => {
+  const dir = join(scratch, "executables");
+  mkdirSync(dir, { recursive: true });
+  const viaPath = join(dir, "fake-tool.exe");
+  writeFileSync(viaPath, "");
+
+  assert.equal(
+    resolveExecutable("fake-tool", { env: { Path: dir, pathext: ".exe" }, platform: "win32" }),
+    realpathSync.native(viaPath),
+  );
+  assert.equal(
+    resolveExecutable("fake-tool.exe", { env: { PATH: dir, PATHEXT: ".cmd" }, platform: "win32" }),
+    realpathSync.native(viaPath),
+  );
+
+  const direct = join(dir, "direct-tool.exe");
+  writeFileSync(direct, "");
+  assert.equal(resolveExecutable(direct, { env: {}, platform: "win32" }), realpathSync.native(direct));
+  assert.equal(resolveExecutable("absent-tool", { env: { Path: dir }, platform: "win32" }), null);
+});
+
+test("runs when invoked through a directory symlink or junction", (t) => {
+  const link = join(scratch, "repo-link");
+  try {
+    symlinkSync(ROOT, link, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    t.skip(`cannot create a directory link: ${error.code ?? error.message}`);
+    return;
+  }
+  const result = spawnSync(process.execPath, [join(link, ".harness", "check.mjs"), "--list"], {
+    cwd: tmpdir(),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^lint-posts\t/);
+});
+
+test("both workflows call the single enabled harness gate without restating checks", () => {
   for (const name of ["lint-pr.yml", "publish.yml"]) {
-    const document = parseYaml(readFileSync(join(ROOT, ".github", "workflows", name), "utf8"));
-    const runs = workflowRuns(document);
-    assert.ok(
-      runs.some((command) => /\bpnpm run check\b/.test(command) || /\bnode \.harness\/check\.mjs\b/.test(command)),
-      `${name} does not call the gate`,
-    );
-    for (const command of runs) {
-      assert.doesNotMatch(command, /lint-posts|node --test|check\.test\.mjs/, `${name} restates a check: ${command}`);
-    }
+    assert.deepEqual(gateViolations(readWorkflow(name)), [], name);
   }
 
-  const lintPr = parseYaml(readFileSync(join(ROOT, ".github", "workflows", "lint-pr.yml"), "utf8"));
+  const lintPr = readWorkflow("lint-pr.yml");
   assert.ok(lintPr.on?.pull_request?.paths?.includes(".harness/**"), "lint-pr.yml does not watch .harness/**");
+});
+
+test("the CI-parity guard rejects disabled jobs, disabled steps, and gate failure tolerance", () => {
+  const mutations = [
+    ["disabled job", (document) => (document.jobs.lint.if = false)],
+    ["disabled job expression", (document) => (document.jobs.lint.if = "${{ false }}")],
+    ["disabled step", (document) => (document.jobs.lint.steps[0].if = false)],
+    ["disabled step expression", (document) => (document.jobs.lint.steps[0].if = "${{ false }}")],
+    ["job continue-on-error", (document) => (document.jobs.lint["continue-on-error"] = true)],
+    ["job continue-on-error expression", (document) => (document.jobs.lint["continue-on-error"] = "${{ true }}")],
+    ["gate continue-on-error", (document) => (firstGateStep(document)["continue-on-error"] = true)],
+    [
+      "gate continue-on-error expression",
+      (document) => (firstGateStep(document)["continue-on-error"] = "${{ true }}"),
+    ],
+    ["restated check", (document) => (firstGateStep(document).run = "node --test .harness/check.test.mjs")],
+    ["missing gate", (document) => (firstGateStep(document).run = "echo skipped")],
+  ];
+  for (const [label, mutate] of mutations) {
+    const document = readWorkflow("lint-pr.yml");
+    mutate(document);
+    assert.ok(gateViolations(document).length > 0, label);
+  }
+
+  const publish = readWorkflow("publish.yml");
+  publish.jobs.smoke.if = false;
+  assert.ok(gateViolations(publish).some((message) => message.includes("smoke")), "disabled publish job");
 });
 
 test("publish.config.yaml keeps dot-directories out of exclude", () => {
