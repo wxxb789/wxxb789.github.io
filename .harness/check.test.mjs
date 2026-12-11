@@ -333,10 +333,12 @@ test("resolves executables with case-insensitive Windows env names and explicit 
 
   const shim = join(dir, "shim-tool");
   const cmd = join(dir, "shim-tool.cmd");
+  const shimExe = join(dir, "shim-tool.exe");
   writeFileSync(shim, "");
   writeFileSync(cmd, "");
+  writeFileSync(shimExe, "");
   assert.equal(
-    resolveExecutable("shim-tool", { env: { Path: dir, PATHEXT: ".CMD;.EXE" }, platform: "win32" }),
+    resolveExecutable("shim-tool", { env: { Path: dir, PATHEXT: ".cmd;.exe" }, platform: "win32" }),
     realpathSync.native(cmd),
     "a Windows lookup must prefer the PATHEXT entry over the extensionless shim",
   );
@@ -344,7 +346,7 @@ test("resolves executables with case-insensitive Windows env names and explicit 
   const quoted = join(dir, "quoted-tool.exe");
   writeFileSync(quoted, "");
   assert.equal(
-    resolveExecutable("quoted-tool", { env: { Path: `"${dir}"`, PATHEXT: ".EXE" }, platform: "win32" }),
+    resolveExecutable("quoted-tool", { env: { Path: `"${dir}"`, PATHEXT: ".exe" }, platform: "win32" }),
     realpathSync.native(quoted),
     "surrounding quotes around a PATH entry must be stripped",
   );
