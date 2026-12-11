@@ -331,6 +331,24 @@ test("resolves executables with case-insensitive Windows env names and explicit 
     realpathSync.native(viaPath),
   );
 
+  const shim = join(dir, "shim-tool");
+  const cmd = join(dir, "shim-tool.cmd");
+  writeFileSync(shim, "");
+  writeFileSync(cmd, "");
+  assert.equal(
+    resolveExecutable("shim-tool", { env: { Path: dir, PATHEXT: ".CMD;.EXE" }, platform: "win32" }),
+    realpathSync.native(cmd),
+    "a Windows lookup must prefer the PATHEXT entry over the extensionless shim",
+  );
+
+  const quoted = join(dir, "quoted-tool.exe");
+  writeFileSync(quoted, "");
+  assert.equal(
+    resolveExecutable("quoted-tool", { env: { Path: `"${dir}"`, PATHEXT: ".EXE" }, platform: "win32" }),
+    realpathSync.native(quoted),
+    "surrounding quotes around a PATH entry must be stripped",
+  );
+
   const direct = join(dir, "direct-tool.exe");
   writeFileSync(direct, "");
   assert.equal(resolveExecutable(direct, { env: {}, platform: "win32" }), realpathSync.native(direct));
@@ -352,6 +370,14 @@ test("runs when invoked through a directory symlink or junction", (t) => {
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^lint-posts\t/);
+
+  const lint = spawnSync(process.execPath, [join(link, ".harness", "lint-posts.mjs")], {
+    cwd: tmpdir(),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(lint.status, 0, lint.stderr);
+  assert.match(lint.stdout, /^lint-posts: /m);
 });
 
 test("both workflows call the single enabled harness gate without restating checks", () => {

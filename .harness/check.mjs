@@ -46,20 +46,26 @@ export function resolveExecutable(name, options = {}) {
   const { env = process.env, platform = process.platform, cwd = process.cwd() } = options;
   const windows = platform === "win32";
   const extensions = windows
-    ? (environmentValue(env, "PATHEXT", true) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
+    ? (environmentValue(env, "PATHEXT", true) || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
     : [];
   const candidates = [];
   const addCandidates = (base) => {
+    if (windows && !/\.[^./\\]+$/.test(base)) {
+      for (const extension of extensions) candidates.push(`${base}${extension}`);
+      return;
+    }
     candidates.push(base);
-    if (!windows || /\.[^./\\]+$/.test(base)) return;
-    for (const extension of extensions) candidates.push(`${base}${extension}`);
   };
 
   if (/[\\/]/.test(name)) {
     addCandidates(resolve(cwd, name));
   } else {
     const pathValue = environmentValue(env, "PATH", windows) ?? "";
-    for (const dir of pathValue.split(windows ? ";" : ":").filter(Boolean)) addCandidates(join(dir, name));
+    for (const entry of pathValue.split(windows ? ";" : ":").filter(Boolean)) {
+      const quoted = windows && entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"');
+      const dir = quoted ? entry.slice(1, -1) : entry;
+      addCandidates(join(dir, name));
+    }
   }
 
   for (const candidate of candidates) {
