@@ -10,6 +10,8 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.json"
       - "publish.config.yaml"
+      - ".gitleaks.toml"
+      - ".github/scripts/**"
       - ".github/workflows/publish.yml"
       - ".github/workflows/lint-pr.yml"
 
@@ -20,30 +22,28 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Install lint dependencies
         run: pnpm install --frozen-lockfile
 
-      # The gate owns post lint, harness self-tests, and line endings. The
+      - name: Install gitleaks
+        run: bun run .github/scripts/install-gitleaks.ts
+
+      # The gate owns post lint, typecheck, self-tests, line endings, lockfile
+      # hygiene, and secret scanning. The
       # parity assertion in .harness/check.test.ts fails if this step is
       # disabled, made failure-tolerant, or replaced with an individual check.
       - name: Run the harness gate
         run: bun run .harness/check.ts
-
-      - name: Run the harness test file
-        run: bun test ./.harness/check.test.ts
-
-      - name: Typecheck the harness
-        run: pnpm run typecheck

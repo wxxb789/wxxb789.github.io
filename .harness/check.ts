@@ -1,21 +1,9 @@
 #!/usr/bin/env bun
-import type { ChildProcess } from "node:child_process";
-import { spawn, spawnSync } from "node:child_process";
-import {
-  accessSync,
-  closeSync,
-  constants,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lintPosts } from "./lint-posts.ts";
 
 const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = realpathSync.native(dirname(HARNESS_DIR));
@@ -24,6 +12,12 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 const MAX_FAILURE_LINES = 20;
 const MAX_FAILURE_LINE_CHARS = 300;
 const STATUSES: Readonly<Record<string, true>> = { PASS: true, FAIL: true, SKIP: true, BOUNDARY: true };
+const LOCKFILE_CANDIDATES = ["pnpm-lock.yaml", "bun.lock"] as const;
+const LOCKFILE_RULES: ReadonlyArray<readonly [string, RegExp]> = [
+  ["corporate mirror URL", /\b(?:visualstudio\.com|pkgs\.dev\.azure\.com|dev\.azure\.com)\b/i],
+  ["non-npmjs tarball URL", /^\s*tarball:\s*https?:\/\/(?!registry\.npmjs\.org\/)/i],
+  ["sha1 integrity hash", /\bsha1-[A-Za-z0-9+/=]+/],
+];
 const USAGE = [
   "usage: bun .harness/check.ts [--list] [--json]",
   "  --list  print check ids and titles",
@@ -43,6 +37,7 @@ export interface CheckResult {
 export interface CheckSpec {
   id: string;
   title?: string;
+  optional?: boolean;
   run: () => CheckResult | Promise<CheckResult>;
 }
 
@@ -68,7 +63,6 @@ export interface ProcessResult {
 
 export interface ResolveExecutableOptions {
   env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
   cwd?: string;
 }
 
@@ -80,85 +74,61 @@ export interface RunCliOptions {
   stderr?: (text: string) => void;
 }
 
-interface RunProcessOptions {
+export interface RunProcessOptions {
   cwd?: string;
   timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
 }
 
 const CHECKS: readonly CheckSpec[] = [
   { id: "lint-posts", title: "Lint posts", run: lintPostsCheck },
+  { id: "typecheck", title: "TypeScript typecheck", run: typecheckCheck },
   { id: "self-test", title: "Harness self-tests", run: selfTestCheck },
   { id: "eol", title: "Tracked text files use LF", run: eolCheck },
+  { id: "lockfile-hygiene", title: "Lockfile hygiene", run: () => checkLockfiles() },
+  { id: "gitleaks", title: "Secret scan (gitleaks)", optional: true, run: () => gitleaksCheck() },
 ];
 
-function environmentValue(env: NodeJS.ProcessEnv, name: string, caseInsensitive: boolean): string | undefined {
-  if (!caseInsensitive) return env[name];
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
-  return key === undefined ? undefined : env[key];
+function pathFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === "path");
+  const raw = key === undefined ? undefined : env[key];
+  if (raw === undefined) return undefined;
+  const separator = process.platform === "win32" ? ";" : ":";
+  return raw
+    .split(separator)
+    .map((entry) => (entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"') ? entry.slice(1, -1) : entry))
+    .join(separator);
 }
 
 export function resolveExecutable(name: string, options: ResolveExecutableOptions = {}): string | null {
-  const { env = process.env, platform = process.platform, cwd = process.cwd() } = options;
-  const windows = platform === "win32";
-  const extensions = windows
-    ? (environmentValue(env, "PATHEXT", true) || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
-    : [];
-  const candidates: string[] = [];
-  const addCandidates = (base: string): void => {
-    if (windows && !/\.[^./\\]+$/.test(base)) {
-      for (const extension of extensions) candidates.push(`${base}${extension}`);
-      return;
-    }
-    candidates.push(base);
-  };
-
-  if (/[\\/]/.test(name)) {
-    addCandidates(resolve(cwd, name));
-  } else {
-    const pathValue = environmentValue(env, "PATH", windows) ?? "";
-    for (const entry of pathValue.split(windows ? ";" : ":").filter(Boolean)) {
-      const quoted = windows && entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"');
-      const dir = quoted ? entry.slice(1, -1) : entry;
-      addCandidates(join(dir, name));
-    }
-  }
-
-  for (const candidate of candidates) {
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      if (!windows) accessSync(candidate, constants.X_OK);
-      return realpathSync.native(candidate);
-    } catch {
-      // Not in this PATH entry; keep searching.
-    }
-  }
-  return null;
+  const { env = process.env, cwd = ROOT } = options;
+  const path = pathFromEnv(env);
+  const found = Bun.which(name, {
+    cwd,
+    ...(path !== undefined ? { PATH: path } : {}),
+  });
+  return found ? canonicalPath(found) : null;
 }
 
-function readBounded(path: string): string {
+async function readBounded(path: string): Promise<string> {
   try {
-    if (statSync(path).size <= MAX_OUTPUT_BYTES) {
-      return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
-    }
-    const fd = openSync(path, "r");
-    const buffer = Buffer.alloc(MAX_OUTPUT_BYTES);
-    readSync(fd, buffer, 0, buffer.length, 0);
-    closeSync(fd);
-    return `${buffer.toString("utf8").replaceAll("\r\n", "\n")}\n[output truncated]\n`;
+    const file = Bun.file(path);
+    const size = file.size;
+    const text = (await file.slice(0, MAX_OUTPUT_BYTES).text()).replaceAll("\r\n", "\n");
+    return size > MAX_OUTPUT_BYTES ? `${text}\n[output truncated]\n` : text;
   } catch {
     return "";
   }
 }
 
-function killTree(child: ChildProcess): void {
-  const { pid } = child;
-  if (pid === undefined) return;
+function killTree(pid: number): void {
   if (process.platform === "win32") {
-    const taskkill = resolveExecutable("taskkill") ?? "taskkill";
-    spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], {
+    const taskkill = Bun.which("taskkill") ?? "taskkill";
+    Bun.spawnSync([taskkill, "/PID", String(pid), "/T", "/F"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
       windowsHide: true,
-      stdio: "ignore",
-      timeout: 10_000,
     });
     return;
   }
@@ -166,96 +136,87 @@ function killTree(child: ChildProcess): void {
     process.kill(-pid, "SIGKILL");
   } catch {
     try {
-      child.kill("SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {
       // The process already exited.
     }
   }
 }
 
-function runProcess(
+export async function runProcess(
   file: string,
   args: readonly string[],
-  { cwd = ROOT, timeoutMs = DEFAULT_TIMEOUT_MS }: RunProcessOptions = {},
+  { cwd = ROOT, timeoutMs = DEFAULT_TIMEOUT_MS, env }: RunProcessOptions = {},
 ): Promise<ProcessResult> {
-  const { promise, resolve: done } = Promise.withResolvers<ProcessResult>();
   const scratch = mkdtempSync(join(tmpdir(), "blog-harness-"));
   const stdoutPath = join(scratch, "stdout.log");
   const stderrPath = join(scratch, "stderr.log");
   const started = performance.now();
-  let stdoutFd = -1;
-  let stderrFd = -1;
-  let child: ChildProcess;
-  let timer: Timer | undefined;
-  let fallback: Timer | undefined;
   let timedOut = false;
-  let settled = false;
+  let timer: Timer | undefined;
 
-  const finish = (code: number | null, signal: NodeJS.Signals | null, setupError?: Error): void => {
-    if (settled) return;
-    settled = true;
+  try {
+    const proc = Bun.spawn([file, ...args], {
+      cwd,
+      env,
+      stdin: "ignore",
+      stdout: Bun.file(stdoutPath),
+      stderr: Bun.file(stderrPath),
+      windowsHide: true,
+    });
+
+    const { promise: exited, resolve: done } = Promise.withResolvers<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+    }>();
+    let settled = false;
+    const settle = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      done({ code, signal });
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      killTree(proc.pid);
+      const fallback = setTimeout(() => settle(null, "SIGKILL"), 4_000);
+      fallback.unref();
+    }, timeoutMs);
+    void proc.exited.then((code) => settle(code, proc.signalCode as NodeJS.Signals | null));
+
+    const { code, signal } = await exited;
+    const [stdout, stderr] = await Promise.all([readBounded(stdoutPath), readBounded(stderrPath)]);
+    return {
+      code,
+      signal,
+      timedOut,
+      stdout,
+      stderr,
+      ms: Math.round(performance.now() - started),
+    };
+  } catch (error) {
     clearTimeout(timer);
-    clearTimeout(fallback);
-    const stdout = readBounded(stdoutPath);
-    const stderr = readBounded(stderrPath);
+    return {
+      code: null,
+      signal: null,
+      timedOut,
+      setupError: error instanceof Error ? error : new Error(String(error)),
+      stdout: await readBounded(stdoutPath),
+      stderr: await readBounded(stderrPath),
+      ms: Math.round(performance.now() - started),
+    };
+  } finally {
     try {
       rmSync(scratch, { recursive: true, force: true });
     } catch {
       // A surviving grandchild may still hold a log file on Windows.
     }
-    done({
-      code,
-      signal,
-      timedOut,
-      setupError,
-      stdout,
-      stderr,
-      ms: Math.round(performance.now() - started),
-    });
-  };
-
-  try {
-    stdoutFd = openSync(stdoutPath, "w");
-    stderrFd = openSync(stderrPath, "w");
-    child = spawn(file, args, {
-      cwd,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", stdoutFd, stderrFd],
-    });
-  } catch (error) {
-    if (stdoutFd !== -1) closeSync(stdoutFd);
-    if (stderrFd !== -1) closeSync(stderrFd);
-    finish(null, null, error instanceof Error ? error : new Error(String(error)));
-    return promise;
   }
-  closeSync(stdoutFd);
-  closeSync(stderrFd);
-
-  timer = setTimeout(() => {
-    timedOut = true;
-    killTree(child);
-    fallback = setTimeout(() => finish(null, "SIGKILL"), 4_000);
-    fallback.unref();
-  }, timeoutMs);
-
-  child.once("error", (error) => finish(null, null, error));
-  child.once("close", (code, signal) => finish(code, signal));
-  return promise;
 }
 
 function describeExit({ code, signal }: Pick<ProcessResult, "code" | "signal">): string {
   if (code !== null) return `exit ${code}`;
   return signal ? `signal ${signal}` : "no exit status";
-}
-
-function lastLine(text: string, pattern: RegExp): string | null {
-  const lines = text.split("\n").filter((line) => line.trim() !== "");
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index];
-    if (line !== undefined && pattern.test(line)) return line;
-  }
-  return null;
 }
 
 function testCounts(output: string): { pass: number; fail: number } | null {
@@ -280,42 +241,62 @@ function failed(detail: string, text: string, executed = true): CheckResult {
   return { status: "FAIL", detail, lines: failureLines(text), executed };
 }
 
-async function lintPostsCheck(): Promise<CheckResult> {
-  const result = await runProcess(process.execPath, [join(HARNESS_DIR, "lint-posts.mjs")], { timeoutMs: 60_000 });
-  if (result.setupError) return failed(`could not start bun: ${result.setupError.message}`, "", false);
-  if (result.timedOut) return failed("lint-posts timed out after 60s", result.stdout);
-  const summary = lastLine(result.stdout, /^lint-posts: /);
-  if (result.code !== 0) {
-    return failed(summary ?? `lint-posts exited ${describeExit(result)}`, `${result.stdout}\n${result.stderr}`);
+function lintPostsCheck(): CheckResult {
+  const result = lintPosts();
+  if (result.postCount === 0) {
+    return failed("no posts found under posts/", "");
   }
-  return { status: "PASS", detail: summary?.replace(/^lint-posts:\s*/, "") ?? "all posts linted" };
+  if (result.errorCount > 0) {
+    return {
+      status: "FAIL",
+      detail: result.summary,
+      lines: result.formatted,
+      executed: true,
+    };
+  }
+  return { status: "PASS", detail: result.summary };
+}
+
+async function typecheckCheck(): Promise<CheckResult> {
+  const tsc = resolveExecutable("tsc", {
+    env: { PATH: join(ROOT, "node_modules", ".bin") },
+    cwd: ROOT,
+  });
+  if (!tsc) return failed("tsc not found in node_modules/.bin (run pnpm install)", "", false);
+  const result = await runProcess(tsc, ["--project", join(ROOT, "tsconfig.json"), "--noEmit"], {
+    timeoutMs: 120_000,
+  });
+  if (result.setupError) return failed(`could not start tsc: ${result.setupError.message}`, "", false);
+  if (result.timedOut) return failed("typecheck timed out after 120s", `${result.stdout}\n${result.stderr}`);
+  if (result.code !== 0) {
+    return failed(`tsc failed (${describeExit(result)})`, `${result.stdout}\n${result.stderr}`);
+  }
+  return { status: "PASS", detail: "tsconfig.json clean" };
 }
 
 async function selfTestCheck(): Promise<CheckResult> {
-  const files = ["lint-posts.test.mjs", "check.test.ts"].map((name) => join(HARNESS_DIR, name));
+  const files = [...new Bun.Glob("*.test.ts").scanSync({ cwd: HARNESS_DIR, onlyFiles: true })]
+    .sort()
+    .map((name) => join(HARNESS_DIR, name));
+  if (files.length === 0) return failed("no *.test.ts files found under .harness/", "", false);
   const result = await runProcess(process.execPath, ["test", ...files], { timeoutMs: 180_000 });
   if (result.setupError) return failed(`could not start bun test: ${result.setupError.message}`, "", false);
   if (result.timedOut) return failed("self-tests timed out after 180s", result.stdout);
   const counts = testCounts(`${result.stdout}\n${result.stderr}`);
   if (result.code !== 0) {
     return failed(
-      counts ? `${counts.fail} self-test(s) failed` : `self-tests exited ${describeExit(result)}`,
+      counts ? `${counts.fail} self-test(s) failed` : `self-tests failed (${describeExit(result)})`,
       `${result.stdout}\n${result.stderr}`,
     );
   }
   return { status: "PASS", detail: counts ? `${counts.pass} self-test(s) passed` : "self-tests passed" };
 }
 
-async function eolCheck(): Promise<CheckResult> {
-  const git = resolveExecutable("git");
-  if (!git) return { status: "SKIP", detail: "git not found on PATH", executed: false };
-  const result = await runProcess(git, ["ls-files", "--eol"], { timeoutMs: 60_000 });
-  if (result.setupError) return failed(`could not start git: ${result.setupError.message}`, "", false);
-  if (result.timedOut) return failed("git ls-files --eol timed out after 60s", result.stdout);
-  if (result.code !== 0) {
-    return failed(`git ls-files --eol exited ${describeExit(result)}`, `${result.stdout}\n${result.stderr}`);
+export function evaluateEolOutput(stdout: string): CheckResult {
+  const entries = stdout.split("\n").filter((line) => line.trim() !== "");
+  if (entries.length === 0) {
+    return failed("git ls-files --eol returned 0 tracked files", "");
   }
-  const entries = result.stdout.split("\n").filter(Boolean);
   const bad: string[] = [];
   for (const line of entries) {
     const match = /^i\/(crlf|mixed)\b/.exec(line);
@@ -329,19 +310,85 @@ async function eolCheck(): Promise<CheckResult> {
   return { status: "PASS", detail: `${entries.length} tracked files, all LF in the index` };
 }
 
+async function eolCheck(): Promise<CheckResult> {
+  const git = resolveExecutable("git");
+  if (!git) return { status: "SKIP", detail: "git not found on PATH", executed: false };
+  const result = await runProcess(git, ["ls-files", "--eol"], { timeoutMs: 60_000 });
+  if (result.setupError) return failed(`could not start git: ${result.setupError.message}`, "", false);
+  if (result.timedOut) return failed("git ls-files --eol timed out after 60s", result.stdout);
+  if (result.code !== 0) {
+    return failed(`git ls-files --eol failed (${describeExit(result)})`, `${result.stdout}\n${result.stderr}`);
+  }
+  return evaluateEolOutput(result.stdout);
+}
+
+export function checkLockfiles(root = ROOT): CheckResult {
+  const present = LOCKFILE_CANDIDATES.filter((name) => existsSync(join(root, name)));
+  if (present.length === 0) {
+    return failed(`no lockfile found (${LOCKFILE_CANDIDATES.join(" or ")})`, "");
+  }
+  const violations: string[] = [];
+  for (const name of present) {
+    const lines = readFileSync(join(root, name), "utf8").replaceAll("\r\n", "\n").split("\n");
+    lines.forEach((line, index) => {
+      for (const [label, pattern] of LOCKFILE_RULES) {
+        if (pattern.test(line)) {
+          violations.push(`${name}:${index + 1}: ${label}: ${line.trim()}`);
+        }
+      }
+    });
+  }
+  if (violations.length > 0) {
+    return {
+      status: "FAIL",
+      detail: `${violations.length} lockfile hygiene violation(s)`,
+      lines: violations,
+      executed: true,
+    };
+  }
+  return { status: "PASS", detail: `${present.join(", ")} clean` };
+}
+
+export interface GitleaksCheckOptions {
+  root?: string;
+  env?: NodeJS.ProcessEnv;
+  runner?: typeof runProcess;
+}
+
+export async function gitleaksCheck(options: GitleaksCheckOptions = {}): Promise<CheckResult> {
+  const { root = ROOT, env = process.env, runner = runProcess } = options;
+  const gitleaks = resolveExecutable("gitleaks", { env, cwd: root });
+  const isCi = env.CI === "true" || env.GITHUB_ACTIONS === "true";
+  if (!gitleaks) {
+    if (isCi) return failed("gitleaks not found on PATH (required in CI)", "", false);
+    return { status: "SKIP", detail: "gitleaks not found on PATH", executed: false };
+  }
+  const args = ["detect", "--source", root, "--no-git", "--redact", "--no-banner"];
+  const configPath = join(root, ".gitleaks.toml");
+  if (existsSync(configPath)) args.push("--config", configPath);
+  const result = await runner(gitleaks, args, { cwd: root, timeoutMs: 120_000 });
+  if (result.setupError) return failed(`could not start gitleaks: ${result.setupError.message}`, "", false);
+  if (result.timedOut) return failed("gitleaks timed out after 120s", `${result.stdout}\n${result.stderr}`);
+  if (result.code !== 0) {
+    return failed(`gitleaks failed (${describeExit(result)})`, `${result.stdout}\n${result.stderr}`);
+  }
+  return { status: "PASS", detail: "no secrets found" };
+}
+
 async function execute(check: CheckSpec): Promise<ExecutedCheck> {
   const started = performance.now();
   try {
     const result = await check.run();
     const validStatus = STATUSES[result.status] === true;
     const status: CheckStatus = validStatus ? result.status : "FAIL";
+    const defaultExecuted = status !== "SKIP" && status !== "BOUNDARY";
     return {
       id: check.id,
       title: check.title ?? check.id,
       status,
       detail: validStatus ? (result.detail ?? "") : `check returned invalid status ${JSON.stringify(result.status)}`,
       lines: result.lines === undefined ? [] : [...result.lines],
-      executed: result.executed !== false,
+      executed: result.executed ?? defaultExecuted,
       ms: Math.round(performance.now() - started),
     };
   } catch (error) {
@@ -371,7 +418,7 @@ function boundLines(lines: readonly string[]): string[] {
 
 export async function runCli(argv: readonly string[], options: RunCliOptions = {}): Promise<number> {
   const checks = options.checks ?? CHECKS;
-  const optionalIds = new Set(options.optional ?? []);
+  const optionalIds = new Set<string>(options.optional ?? checks.filter((check) => check.optional).map((check) => check.id));
   const title = options.title ?? "blog harness";
   const stdout = options.stdout ?? ((text: string): void => void process.stdout.write(text));
   const stderr = options.stderr ?? ((text: string): void => void process.stderr.write(text));

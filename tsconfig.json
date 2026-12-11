@@ -20,5 +20,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": [".harness/**/*.ts"]
+  "include": [".harness/**/*.ts", ".github/scripts/**/*.ts"]
 }

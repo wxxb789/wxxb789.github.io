@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, test } from "bun:test";
-import { parse as parseYaml } from "yaml";
-import { resolveExecutable, runCli } from "./check.ts";
+import {
+  checkLockfiles,
+  evaluateEolOutput,
+  gitleaksCheck,
+  resolveExecutable,
+  runCli,
+  runProcess,
+} from "./check.ts";
 import type { CheckResult, CheckSpec, CheckStatus } from "./check.ts";
 
 const HARNESS = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +47,8 @@ interface JsonReport {
 interface WorkflowStep {
   if?: unknown;
   run?: unknown;
+  uses?: unknown;
+  with?: Record<string, unknown>;
   "continue-on-error"?: unknown;
   [key: string]: unknown;
 }
@@ -62,12 +69,21 @@ interface WorkflowDocument {
   jobs?: Record<string, WorkflowJob>;
 }
 
+const SHA_PINNED_USES = /^[^@\s]+@[0-9a-f]{40}$/;
+
 function runCliProcess(args: readonly string[], cwd: string) {
-  return spawnSync(process.execPath, [CHECK, ...args], {
+  const result = Bun.spawnSync([process.execPath, CHECK, ...args], {
     cwd,
-    encoding: "utf8",
-    timeout: 60_000,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
   });
+  return {
+    status: result.exitCode,
+    stdout: result.stdout.toString("utf8"),
+    stderr: result.stderr.toString("utf8"),
+  };
 }
 
 function capture(): Capture {
@@ -94,19 +110,20 @@ function fixture(id: string, status: CheckStatus, extra: Partial<Omit<CheckResul
 }
 
 function delayedFixture(id: string, status: CheckStatus, ms: number): CheckSpec {
-  // The timing test measures runCli's real elapsed time, which fake timers cannot drive.
+  // Measures runCli's real performance.now() timing order, which fake timers cannot drive.
   return {
     id,
     title: `${id} fixture`,
-    run: () =>
-      new Promise<CheckResult>((done) => {
-        setTimeout(() => done({ status, detail: `${id} detail` }), ms);
-      }),
+    run: () => {
+      const { promise, resolve } = Promise.withResolvers<CheckResult>();
+      setTimeout(() => resolve({ status, detail: `${id} detail` }), ms);
+      return promise;
+    },
   };
 }
 
 function readWorkflow(name: string): WorkflowDocument {
-  return parseYaml(readFileSync(join(ROOT, ".github", "workflows", name), "utf8")) as WorkflowDocument;
+  return Bun.YAML.parse(readFileSync(join(ROOT, ".github", "workflows", name), "utf8")) as WorkflowDocument;
 }
 
 function job(document: WorkflowDocument, id: string): WorkflowJob {
@@ -134,18 +151,6 @@ function isGateCommand(command: unknown): boolean {
   return typeof command === "string" && (/\bpnpm run check\b/.test(command) || /\bbun run \.harness\/check\.ts\b/.test(command));
 }
 
-function isHarnessTestCommand(command: unknown): boolean {
-  return typeof command === "string" && /\bbun test\b/.test(command) && /\bcheck\.test\.ts\b/.test(command);
-}
-
-function isTypecheckCommand(command: unknown): boolean {
-  return typeof command === "string" && /\btypecheck\b/.test(command);
-}
-
-function isHarnessCommand(command: unknown): boolean {
-  return isGateCommand(command) || isHarnessTestCommand(command) || isTypecheckCommand(command);
-}
-
 function gateViolations(document: WorkflowDocument): string[] {
   const violations: string[] = [];
   let gateSteps = 0;
@@ -160,25 +165,28 @@ function gateViolations(document: WorkflowDocument): string[] {
     steps.forEach((step, index) => {
       const label = `job ${jobId} step ${index + 1}`;
       if (literalBoolean(step.if) === false) violations.push(`${label} is disabled`);
-      if (isHarnessCommand(step.run) && literalBoolean(step["continue-on-error"]) === true) {
+      if (isGateCommand(step.run) && literalBoolean(step["continue-on-error"]) === true) {
         violations.push(`${label} ignores gate failure`);
       }
-      if (typeof step.run === "string" && /lint-posts|node --test/.test(step.run)) {
-        violations.push(`${label} restates a check`);
+      if (typeof step.run === "string" && /lint-posts|node --test|\bbun test\b|\btypecheck\b|\btsc\b/.test(step.run)) {
+        violations.push(`${label} restates a check outside the gate`);
+      }
+      if (typeof step.uses === "string") {
+        if (!SHA_PINNED_USES.test(step.uses)) {
+          violations.push(`${label} uses unpinned action ${step.uses}`);
+        }
+        if (step.uses.startsWith("oven-sh/setup-bun@")) {
+          const version = step.with?.["bun-version"];
+          if (typeof version !== "string" || version.trim() === "" || version === "latest") {
+            violations.push(`${label} must pin an explicit bun-version (got ${String(version)})`);
+          }
+        }
       }
     });
   }
   if (gateSteps === 0) violations.push("no step calls the gate");
+  if (gateSteps > 1) violations.push(`expected 1 gate step, found ${gateSteps}`);
   return violations;
-}
-
-function hasCommand(document: WorkflowDocument, predicate: (command: unknown) => boolean): boolean {
-  for (const entry of Object.values(document.jobs ?? {})) {
-    for (const step of entry.steps ?? []) {
-      if (predicate(step.run)) return true;
-    }
-  }
-  return false;
 }
 
 function firstGateStep(document: WorkflowDocument): WorkflowStep | null {
@@ -197,7 +205,7 @@ function gateStep(document: WorkflowDocument): WorkflowStep {
 }
 
 test("resolves the repo root from its own file in any cwd", () => {
-  const expected = ["lint-posts", "self-test", "eol"];
+  const expected = ["lint-posts", "typecheck", "self-test", "eol", "lockfile-hygiene", "gitleaks"];
   for (const cwd of [ROOT, HARNESS, tmpdir()]) {
     const result = runCliProcess(["--list"], cwd);
     assert.equal(result.status, 0, `${cwd}: ${result.stderr}`);
@@ -279,34 +287,65 @@ test("accepts the -- separator that pnpm run forwards", async () => {
   assert.match(stream.out(), /^lint-posts\t/);
 });
 
-test("zero checks and zero executed checks fail", async () => {
+test("zero checks and implicit SKIP/BOUNDARY without executed:false fail closed (P0-4)", async () => {
   const zero = capture();
   assert.equal(await runCli([], { checks: [], stdout: zero.stdout, stderr: zero.stderr }), 1);
   assert.match(zero.out(), /GATE: FAIL \(no check executed\)/);
 
-  const skipped = capture();
-  assert.equal(
-    await runCli([], {
-      checks: [
-        {
-          id: "only",
-          title: "only",
-          run: async () => ({ status: "SKIP", detail: "missing", executed: false }),
-        },
-      ],
-      stdout: skipped.stdout,
-      stderr: skipped.stderr,
-    }),
-    1,
-  );
-  assert.match(skipped.out(), /GATE: FAIL \(no check executed\)/);
+  for (const status of ["SKIP", "BOUNDARY"] as const) {
+    const human = capture();
+    assert.equal(
+      await runCli([], {
+        checks: [fixture("optional", status)],
+        optional: ["optional"],
+        stdout: human.stdout,
+        stderr: human.stderr,
+      }),
+      1,
+      status,
+    );
+    assert.match(human.out(), /0 passed, 0 failed, 1 skipped/, status);
+    assert.match(human.out(), /GATE: FAIL \(no check executed\)/, status);
+
+    const json = capture();
+    assert.equal(
+      await runCli(["--json"], {
+        checks: [fixture("optional", status)],
+        optional: ["optional"],
+        stdout: json.stdout,
+        stderr: json.stderr,
+      }),
+      1,
+      status,
+    );
+    const payload = JSON.parse(json.out()) as JsonReport;
+    assert.equal(payload.ok, false, status);
+    assert.deepEqual(payload.partial, ["optional"], status);
+  }
+});
+
+test("evaluateEolOutput fails closed on 0 tracked files and on CRLF/mixed entries (P0-5)", () => {
+  for (const empty of ["", "\n", "   \n\n"]) {
+    const result = evaluateEolOutput(empty);
+    assert.equal(result.status, "FAIL");
+    assert.match(result.detail ?? "", /0 tracked files/);
+  }
+
+  const bad = evaluateEolOutput("i/lf    w/lf    attr/text\tREADME.md\ni/crlf  w/crlf  attr/text\tposts/a.md\n");
+  assert.equal(bad.status, "FAIL");
+  assert.match(bad.detail ?? "", /1 tracked file/);
+  assert.ok(bad.lines?.some((line) => line.includes("posts/a.md (i/crlf)")));
+
+  const good = evaluateEolOutput("i/lf    w/lf    attr/text\tREADME.md\ni/lf    w/lf    attr/text\tpackage.json\n");
+  assert.equal(good.status, "PASS");
+  assert.match(good.detail ?? "", /2 tracked files/);
 });
 
 test("rewrites required SKIP and BOUNDARY statuses to FAIL before reporting", async () => {
   for (const status of ["SKIP", "BOUNDARY"] as const) {
     const stream = capture();
     const code = await runCli([], {
-      checks: [fixture("live", "PASS"), fixture("missing", status, { executed: false })],
+      checks: [fixture("live", "PASS"), fixture("missing", status)],
       stdout: stream.stdout,
       stderr: stream.stderr,
       title: "fixture",
@@ -325,7 +364,7 @@ test("rewrites required SKIP and BOUNDARY statuses to FAIL before reporting", as
 test("--json reports rewritten required statuses and their original reason", async () => {
   const stream = capture();
   const code = await runCli(["--json"], {
-    checks: [fixture("optional", "SKIP"), fixture("required", "SKIP", { executed: false })],
+    checks: [fixture("optional", "SKIP"), fixture("required", "SKIP")],
     optional: ["optional"],
     stdout: stream.stdout,
     stderr: stream.stderr,
@@ -342,33 +381,6 @@ test("--json reports rewritten required statuses and their original reason", asy
     ],
   );
   assert.match(payload.checks[1]?.detail ?? "", /^SKIP \(required\): required detail$/);
-});
-
-test("zero executed checks fail closed even when every check is optional", async () => {
-  const human = capture();
-  const code = await runCli([], {
-    checks: [fixture("optional", "SKIP", { executed: false })],
-    optional: ["optional"],
-    stdout: human.stdout,
-    stderr: human.stderr,
-  });
-  assert.equal(code, 1);
-  assert.match(human.out(), /0 passed, 0 failed, 1 skipped/);
-  assert.match(human.out(), /GATE: FAIL \(no check executed\)/);
-
-  const json = capture();
-  assert.equal(
-    await runCli(["--json"], {
-      checks: [fixture("optional", "SKIP", { executed: false })],
-      optional: ["optional"],
-      stdout: json.stdout,
-      stderr: json.stderr,
-    }),
-    1,
-  );
-  const payload = JSON.parse(json.out()) as JsonReport;
-  assert.equal(payload.ok, false);
-  assert.deepEqual(payload.partial, ["optional"]);
 });
 
 test("an optional check that fails still fails the gate", async () => {
@@ -410,57 +422,79 @@ test("a failing check bounds its printed output", async () => {
   assert.match(stream.out(), /30 more line\(s\)/);
 });
 
-test("lint-posts fails a post with no frontmatter", () => {
-  const file = join(scratch, "2026-12-10-broken.md");
-  writeFileSync(file, "正文没有 frontmatter。\n");
-  const result = spawnSync(process.execPath, [join(HARNESS, "lint-posts.mjs"), file], {
-    cwd: tmpdir(),
-    encoding: "utf8",
-    timeout: 60_000,
-  });
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /missing YAML frontmatter block/);
+test("checkLockfiles fails on missing lockfile, corporate mirrors, non-npmjs tarballs, and sha1 hashes", () => {
+  const emptyDir = join(scratch, "lock-empty");
+  mkdirSync(emptyDir, { recursive: true });
+  assert.equal(checkLockfiles(emptyDir).status, "FAIL");
+
+  const badDir = join(scratch, "lock-bad");
+  mkdirSync(badDir, { recursive: true });
+  writeFileSync(
+    join(badDir, "pnpm-lock.yaml"),
+    [
+      "packages:",
+      "  foo@1.0.0:",
+      "    resolution: {integrity: sha1-tbcaJaTRavokglkt36YvzMYLx9E=}",
+      "    tarball: https://pkgs.dev.azure.com/org/_packaging/feed/npm/foo.tgz",
+    ].join("\n"),
+  );
+  const bad = checkLockfiles(badDir);
+  assert.equal(bad.status, "FAIL");
+  assert.ok(bad.lines?.some((line) => line.includes("sha1 integrity hash")));
+  assert.ok(bad.lines?.some((line) => line.includes("corporate mirror URL")));
+  assert.ok(bad.lines?.some((line) => line.includes("non-npmjs tarball URL")));
+
+  const goodDir = join(scratch, "lock-good");
+  mkdirSync(goodDir, { recursive: true });
+  writeFileSync(
+    join(goodDir, "pnpm-lock.yaml"),
+    "packages:\n  foo@1.0.0:\n    resolution: {integrity: sha512-abc==}\n",
+  );
+  assert.equal(checkLockfiles(goodDir).status, "PASS");
 });
 
-test("resolves executables with case-insensitive Windows env names and explicit paths", () => {
+test("gitleaksCheck skips locally when missing and fails closed under CI=true", async () => {
+  const local = await gitleaksCheck({ root: scratch, env: { PATH: "" } });
+  assert.equal(local.status, "SKIP");
+  assert.equal(local.executed, false);
+
+  const ci = await gitleaksCheck({ root: scratch, env: { PATH: "", CI: "true" } });
+  assert.equal(ci.status, "FAIL");
+  assert.match(ci.detail ?? "", /required in CI/);
+});
+
+test("lint-posts.ts fails a post with no frontmatter", () => {
+  const file = join(scratch, "2026-12-10-broken.md");
+  writeFileSync(file, "正文没有 frontmatter。\n");
+  const result = Bun.spawnSync([process.execPath, join(HARNESS, "lint-posts.ts"), file], {
+    cwd: tmpdir(),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stdout.toString("utf8"), /missing YAML frontmatter block/);
+});
+
+test("resolves executables with Bun.which and runs Windows .cmd scripts without EINVAL", async () => {
   const dir = join(scratch, "executables");
   mkdirSync(dir, { recursive: true });
-  const viaPath = join(dir, "fake-tool.exe");
-  writeFileSync(viaPath, "");
+  const ext = process.platform === "win32" ? ".cmd" : "";
+  const tool = join(dir, `echo-tool${ext}`);
+  writeFileSync(tool, process.platform === "win32" ? "@echo hello-from-cmd\r\n" : "#!/bin/sh\necho hello-from-sh\n", {
+    mode: 0o755,
+  });
 
-  assert.equal(
-    resolveExecutable("fake-tool", { env: { Path: dir, pathext: ".exe" }, platform: "win32" }),
-    realpathSync.native(viaPath),
-  );
-  assert.equal(
-    resolveExecutable("fake-tool.exe", { env: { PATH: dir, PATHEXT: ".cmd" }, platform: "win32" }),
-    realpathSync.native(viaPath),
-  );
+  const resolved = resolveExecutable("echo-tool", { env: { Path: `"${dir}"` }, cwd: scratch });
+  assert.equal(resolved, realpathSync.native(tool));
+  assert.equal(resolveExecutable("absent-tool", { env: { Path: dir }, cwd: scratch }), null);
 
-  const shim = join(dir, "shim-tool");
-  const cmd = join(dir, "shim-tool.cmd");
-  const shimExe = join(dir, "shim-tool.exe");
-  writeFileSync(shim, "");
-  writeFileSync(cmd, "");
-  writeFileSync(shimExe, "");
-  assert.equal(
-    resolveExecutable("shim-tool", { env: { Path: dir, PATHEXT: ".cmd;.exe" }, platform: "win32" }),
-    realpathSync.native(cmd),
-    "a Windows lookup must prefer the PATHEXT entry over the extensionless shim",
-  );
-
-  const quoted = join(dir, "quoted-tool.exe");
-  writeFileSync(quoted, "");
-  assert.equal(
-    resolveExecutable("quoted-tool", { env: { Path: `"${dir}"`, PATHEXT: ".exe" }, platform: "win32" }),
-    realpathSync.native(quoted),
-    "surrounding quotes around a PATH entry must be stripped",
-  );
-
-  const direct = join(dir, "direct-tool.exe");
-  writeFileSync(direct, "");
-  assert.equal(resolveExecutable(direct, { env: {}, platform: "win32" }), realpathSync.native(direct));
-  assert.equal(resolveExecutable("absent-tool", { env: { Path: dir }, platform: "win32" }), null);
+  if (resolved) {
+    const result = await runProcess(resolved, [], { cwd: scratch, timeoutMs: 15_000 });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /hello-from-/);
+  }
 });
 
 const link = join(scratch, "repo-link");
@@ -473,37 +507,40 @@ try {
 }
 
 test.skipIf(linkError !== null)("runs when invoked through a directory symlink or junction", () => {
-  const result = spawnSync(process.execPath, [join(link, ".harness", "check.ts"), "--list"], {
+  const result = Bun.spawnSync([process.execPath, join(link, ".harness", "check.ts"), "--list"], {
     cwd: tmpdir(),
-    encoding: "utf8",
-    timeout: 60_000,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^lint-posts\t/);
+  assert.equal(result.exitCode, 0, result.stderr.toString("utf8"));
+  assert.match(result.stdout.toString("utf8"), /^lint-posts\t/);
 
-  const lint = spawnSync(process.execPath, [join(link, ".harness", "lint-posts.mjs")], {
+  const lint = Bun.spawnSync([process.execPath, join(link, ".harness", "lint-posts.ts")], {
     cwd: tmpdir(),
-    encoding: "utf8",
-    timeout: 60_000,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
   });
-  assert.equal(lint.status, 0, lint.stderr);
-  assert.match(lint.stdout, /^lint-posts: /m);
+  assert.equal(lint.exitCode, 0, lint.stderr.toString("utf8"));
+  assert.match(lint.stdout.toString("utf8"), /^lint-posts: /m);
 });
 
-test("both workflows run the gate, the harness test, and the typecheck without restating checks", () => {
+test("both workflows invoke the gate once with SHA-pinned actions and explicit bun-version", () => {
   for (const name of ["lint-pr.yml", "publish.yml"]) {
     const document = readWorkflow(name);
     assert.deepEqual(gateViolations(document), [], name);
-    assert.ok(hasCommand(document, isGateCommand), `${name} runs no harness gate`);
-    assert.ok(hasCommand(document, isHarnessTestCommand), `${name} runs no harness test`);
-    assert.ok(hasCommand(document, isTypecheckCommand), `${name} runs no typecheck`);
+    assert.ok(firstGateStep(document) !== null, `${name} runs no harness gate`);
   }
 
   const lintPr = readWorkflow("lint-pr.yml");
   assert.ok(lintPr.on?.pull_request?.paths?.includes(".harness/**"), "lint-pr.yml does not watch .harness/**");
+  assert.ok(lintPr.on?.pull_request?.paths?.includes(".gitleaks.toml"), "lint-pr.yml does not watch .gitleaks.toml");
 });
 
-test("the CI-parity guard rejects disabled jobs, disabled steps, and gate failure tolerance", () => {
+test("the CI-parity guard rejects disabled jobs, unpinned actions, latest bun-version, and restated checks", () => {
   const mutations: ReadonlyArray<readonly [string, (document: WorkflowDocument) => void]> = [
     ["disabled job", (document) => void (job(document, "lint").if = false)],
     ["disabled job expression", (document) => void (job(document, "lint").if = "${{ false }}")],
@@ -513,7 +550,11 @@ test("the CI-parity guard rejects disabled jobs, disabled steps, and gate failur
     ["job continue-on-error expression", (document) => void (job(document, "lint")["continue-on-error"] = "${{ true }}")],
     ["gate continue-on-error", (document) => void (gateStep(document)["continue-on-error"] = true)],
     ["gate continue-on-error expression", (document) => void (gateStep(document)["continue-on-error"] = "${{ true }}")],
-    ["restated check", (document) => void (gateStep(document).run = "bun run .harness/lint-posts.mjs")],
+    ["restated lint-posts", (document) => void (gateStep(document).run = "bun run .harness/lint-posts.ts")],
+    ["restated bun test", (document) => void job(document, "lint").steps?.push({ run: "bun test ./.harness/check.test.ts" })],
+    ["restated typecheck", (document) => void job(document, "lint").steps?.push({ run: "pnpm run typecheck" })],
+    ["unpinned action tag", (document) => void (stepIn(document, "lint", 0).uses = "actions/checkout@v5")],
+    ["bun-version latest", (document) => void (stepIn(document, "lint", 3).with = { "bun-version": "latest" })],
     ["missing gate", (document) => void (gateStep(document).run = "echo skipped")],
   ];
   for (const [label, mutate] of mutations) {
@@ -528,7 +569,7 @@ test("the CI-parity guard rejects disabled jobs, disabled steps, and gate failur
 });
 
 test("publish.config.yaml keeps dot-directories out of exclude", () => {
-  const config = parseYaml(readFileSync(join(ROOT, "publish.config.yaml"), "utf8")) as { exclude?: unknown };
+  const config = Bun.YAML.parse(readFileSync(join(ROOT, "publish.config.yaml"), "utf8")) as { exclude?: unknown };
   const exclude = config.exclude;
   assert.ok(Array.isArray(exclude), "exclude must be a list");
   assert.ok(exclude.length > 0, "exclude must be a non-empty list");

@@ -1,12 +1,11 @@
-#!/usr/bin/env node
-import { readFileSync, readdirSync, realpathSync } from "node:fs";
+#!/usr/bin/env bun
+import { readFileSync, realpathSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { parse as parseYaml } from "yaml";
 
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const repoRoot = realpathSync.native(fileURLToPath(new URL("..", import.meta.url)));
 const postsDir = join(repoRoot, "posts");
 const FILENAME = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 const BANNED_TITLE_WORDS = ["一文读懂", "深度解析", "浅谈", "你必须知道", "99% 的人", "99%的人"];
@@ -19,17 +18,69 @@ const INFERENCE_LABELS = ["推断：", "未验证假设"];
 const MAX_INTENSIFIERS_PER_1000 = 1;
 const MAX_PARAGRAPH_CHARS = 300;
 const MAX_PUNCH_PARAGRAPH_CHARS = 20;
-const SERIES_LABELS = ["上文", "下文", "旁支"];
+const SERIES_LABELS = ["上文", "下文", "旁支"] as const;
 
 const markdown = unified().use(remarkParse);
 
-function listPosts() {
-  return readdirSync(postsDir)
-    .filter((name) => name.endsWith(".md"))
-    .map((name) => join(postsDir, name));
+export type FindingSeverity = "error" | "warning";
+
+export interface LintFinding {
+  file: string;
+  severity: FindingSeverity;
+  line: number;
+  rule: string;
+  message: string;
 }
 
-function splitFrontmatter(text) {
+export interface LintPostsSummary {
+  postCount: number;
+  errorCount: number;
+  warningCount: number;
+  findings: LintFinding[];
+  formatted: string[];
+  summary: string;
+}
+
+interface Position {
+  start: { line: number };
+  end: { line: number };
+}
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  alt?: string | null;
+  url?: string;
+  identifier?: string;
+  ordered?: boolean | null;
+  depth?: number;
+  position?: Position;
+  children?: MdastNode[];
+}
+
+type FrontmatterResult =
+  | { status: "missing" | "empty" | "non-mapping"; body: string; bodyStartLine: number }
+  | { status: "invalid"; error: Error; body: string; bodyStartLine: number }
+  | { status: "ok"; data: Record<string, unknown>; body: string; bodyStartLine: number };
+
+interface ParagraphInfo {
+  text: string;
+  line: number;
+  isQuote: boolean;
+}
+
+interface SeriesItem {
+  line: number;
+  linked: boolean;
+}
+
+export function listPosts(dir = postsDir): string[] {
+  return [...new Bun.Glob("*.md").scanSync({ cwd: dir, onlyFiles: true })]
+    .sort()
+    .map((name) => join(dir, name));
+}
+
+function splitFrontmatter(text: string): FrontmatterResult {
   const normalized = text.replaceAll("\r\n", "\n").replace(/^\uFEFF/, "");
   const open = /^---[ \t]*\n/.exec(normalized);
   if (!open) return { status: "missing", body: normalized, bodyStartLine: 1 };
@@ -38,11 +89,16 @@ function splitFrontmatter(text) {
   if (!close) return { status: "missing", body: normalized, bodyStartLine: 1 };
   const body = rest.slice(close.index + close[0].length);
   const bodyStartLine = normalized.slice(0, normalized.length - body.length).split("\n").length;
-  let data;
+  let data: unknown;
   try {
-    data = parseYaml(rest.slice(0, close.index));
+    data = Bun.YAML.parse(rest.slice(0, close.index));
   } catch (error) {
-    return { status: "invalid", error, body, bodyStartLine };
+    return {
+      status: "invalid",
+      error: error instanceof Error ? error : new Error(String(error)),
+      body,
+      bodyStartLine,
+    };
   }
   if (data === null || data === undefined) {
     return { status: "empty", body, bodyStartLine };
@@ -50,45 +106,48 @@ function splitFrontmatter(text) {
   if (typeof data !== "object" || Array.isArray(data) || data instanceof Date) {
     return { status: "non-mapping", body, bodyStartLine };
   }
-  return { status: "ok", data, body, bodyStartLine };
+  return { status: "ok", data: data as Record<string, unknown>, body, bodyStartLine };
 }
 
-function walk(node, visit, ancestors = []) {
+function walk(node: MdastNode, visit: (node: MdastNode, ancestors: readonly MdastNode[]) => void, ancestors: readonly MdastNode[] = []): void {
   visit(node, ancestors);
   for (const child of node.children ?? []) walk(child, visit, [...ancestors, node]);
 }
 
-function lineOf(node, bodyStartLine) {
+function lineOf(node: MdastNode, bodyStartLine: number): number {
   return bodyStartLine + (node.position?.start.line ?? 1) - 1;
 }
 
-function inlineText(node) {
-  if (node.type === "text" || node.type === "inlineCode") return node.value;
+function inlineText(node: MdastNode): string {
+  if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
   if (node.type === "image" || node.type === "imageReference") return node.alt ?? "";
   if (node.type === "break" || node.type === "html") return "";
   return (node.children ?? []).map(inlineText).join("");
 }
 
-function normalizeIdentifier(identifier) {
+function normalizeIdentifier(identifier: string): string {
   return identifier.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function linkUrl(node, definitions) {
-  if (node.type === "link") return node.url;
-  if (node.type === "linkReference") return definitions.get(normalizeIdentifier(node.identifier)) ?? null;
+function linkUrl(node: MdastNode, definitions: ReadonlyMap<string, string>): string | null {
+  if (node.type === "link") return node.url ?? null;
+  if (node.type === "linkReference" && node.identifier !== undefined) {
+    return definitions.get(normalizeIdentifier(node.identifier)) ?? null;
+  }
   return null;
 }
 
-function notesTarget(url) {
-  return /^\/notes\/([^/)#]+)\/?/.exec(url.split(/[?#]/)[0])?.[1] ?? null;
+function notesTarget(url: string): string | null {
+  const base = url.split(/[?#]/)[0] ?? "";
+  return /^\/notes\/([^/)#]+)\/?/.exec(base)?.[1] ?? null;
 }
 
-function isTableDelimiter(line) {
+function isTableDelimiter(line: string): boolean {
   return line.includes("|") && line.includes("-") && /^[\s|:-]+$/.test(line);
 }
 
-function collectTableLines(tree, bodyLines) {
-  const lines = new Set();
+function collectTableLines(tree: MdastNode, bodyLines: readonly string[]): Set<number> {
+  const lines = new Set<number>();
   walk(tree, (node) => {
     if (node.type !== "paragraph" || !node.position) return;
     const start = node.position.start.line;
@@ -98,21 +157,28 @@ function collectTableLines(tree, bodyLines) {
   return lines;
 }
 
-function isImageOnlyParagraph(node) {
-  const meaningful = (node.children ?? []).filter((child) => child.type !== "text" || child.value.trim() !== "");
+function isImageOnlyParagraph(node: MdastNode): boolean {
+  const meaningful = (node.children ?? []).filter((child) => child.type !== "text" || (child.value ?? "").trim() !== "");
   return meaningful.length > 0 && meaningful.every((child) => child.type === "image" || child.type === "imageReference");
 }
 
-function collectDefinitions(tree) {
-  const definitions = new Map();
+function collectDefinitions(tree: MdastNode): Map<string, string> {
+  const definitions = new Map<string, string>();
   walk(tree, (node) => {
-    if (node.type === "definition") definitions.set(normalizeIdentifier(node.identifier), node.url);
+    if (node.type === "definition" && node.identifier !== undefined && node.url !== undefined) {
+      definitions.set(normalizeIdentifier(node.identifier), node.url);
+    }
   });
   return definitions;
 }
 
-function collectParagraphs(tree, bodyLines, bodyStartLine, tableLines) {
-  const paragraphs = [];
+function collectParagraphs(
+  tree: MdastNode,
+  bodyLines: readonly string[],
+  bodyStartLine: number,
+  tableLines: ReadonlySet<number>,
+): ParagraphInfo[] {
+  const paragraphs: ParagraphInfo[] = [];
   walk(tree, (node, ancestors) => {
     if (node.type !== "paragraph" || !node.position) return;
     if (ancestors.some(({ type }) => type === "listItem" || type === "tableCell")) return;
@@ -127,8 +193,8 @@ function collectParagraphs(tree, bodyLines, bodyStartLine, tableLines) {
   return paragraphs;
 }
 
-function collectSeries(tree, definitions, bodyStartLine) {
-  const items = new Map();
+function collectSeries(tree: MdastNode, definitions: ReadonlyMap<string, string>, bodyStartLine: number): Map<string, SeriesItem> {
+  const items = new Map<string, SeriesItem>();
   walk(tree, (node, ancestors) => {
     if (node.type !== "listItem" || !node.position) return;
     const parent = ancestors.at(-1);
@@ -149,12 +215,12 @@ function collectSeries(tree, definitions, bodyStartLine) {
   return items;
 }
 
-function charCount(text) {
+function charCount(text: string): number {
   return text.replace(/[A-Za-z0-9_.+-]+/g, "x").replace(/\s/g, "").length;
 }
 
-function sentencesOf(text) {
-  const sentences = [];
+function sentencesOf(text: string): string[] {
+  const sentences: string[] = [];
   let current = "";
   let quoteDepth = 0;
   for (const char of text) {
@@ -170,29 +236,33 @@ function sentencesOf(text) {
   return sentences;
 }
 
-function lintPost(file, publishedSlugs) {
-  const findings = [];
-  const report = (severity, line, rule, message) => findings.push({ file, severity, line, rule, message });
+export function lintPost(file: string, publishedSlugs: ReadonlySet<string>): LintFinding[] {
+  const findings: LintFinding[] = [];
+  const report = (severity: FindingSeverity, line: number, rule: string, message: string): void => {
+    findings.push({ file, severity, line, rule, message });
+  };
   const text = readFileSync(file, "utf8");
   const name = basename(file);
-  const { status, data, error, body, bodyStartLine } = splitFrontmatter(text);
+  const parsed = splitFrontmatter(text);
 
-  if (status === "invalid") {
-    report("error", 1, "frontmatter", `invalid YAML frontmatter: ${error.message}`);
+  if (parsed.status === "invalid") {
+    report("error", 1, "frontmatter", `invalid YAML frontmatter: ${parsed.error.message}`);
     return findings;
   }
-  if (status === "missing") {
+  if (parsed.status === "missing") {
     report("error", 1, "frontmatter", "missing YAML frontmatter block");
     return findings;
   }
-  if (status === "empty") {
+  if (parsed.status === "empty") {
     report("error", 1, "frontmatter", "frontmatter is empty");
     return findings;
   }
-  if (status === "non-mapping") {
+  if (parsed.status === "non-mapping") {
     report("error", 1, "frontmatter", "frontmatter must be a YAML mapping");
     return findings;
   }
+  if (parsed.status !== "ok") return findings;
+  const { data, body, bodyStartLine } = parsed;
   const fileMatch = name.match(FILENAME);
   if (!fileMatch) report("error", 1, "filename", `expected posts/<YYYY-MM-DD>-<slug>.md, got ${name}`);
 
@@ -201,9 +271,9 @@ function lintPost(file, publishedSlugs) {
   if (!title) report("error", 2, "frontmatter", "missing title");
   if (!slug) report("error", 2, "frontmatter", "missing slug");
   else if (fileMatch && slug !== fileMatch[2]) report("error", 2, "frontmatter", `slug "${slug}" does not match filename slug "${fileMatch[2]}"`);
-  if (data.language !== "zh-CN") report("error", 2, "frontmatter", `language must be zh-CN, got ${data.language ?? "nothing"}`);
+  if (data.language !== "zh-CN") report("error", 2, "frontmatter", `language must be zh-CN, got ${String(data.language ?? "nothing")}`);
   if (typeof data.description !== "string" || !data.description.trim()) report("error", 2, "frontmatter", "description must be a non-empty string");
-  if (!Array.isArray(data.tags) || data.tags.length === 0 || !data.tags.every((tag) => typeof tag === "string" && tag.trim() !== "")) {
+  if (!Array.isArray(data.tags) || data.tags.length === 0 || !data.tags.every((tag: unknown) => typeof tag === "string" && tag.trim() !== "")) {
     report("error", 2, "frontmatter", "tags must be a non-empty YAML list of strings");
   }
 
@@ -211,7 +281,7 @@ function lintPost(file, publishedSlugs) {
     if (title?.includes(word)) report("error", 2, "title-banned-word", `title contains 「${word}」 (WRITING.md §2)`);
   }
 
-  const tree = markdown.parse(body);
+  const tree = markdown.parse(body) as unknown as MdastNode;
   const bodyLines = body.split("\n");
   const definitions = collectDefinitions(tree);
   const tableLines = collectTableLines(tree, bodyLines);
@@ -231,18 +301,19 @@ function lintPost(file, publishedSlugs) {
   });
 
   const seriesItems = collectSeries(tree, definitions, bodyStartLine);
-  if (!seriesItems.has("上文")) {
+  const prevItem = seriesItems.get("上文");
+  if (!prevItem) {
     report("error", lastLine, "series-links", "ending lacks the 「上文」 item (BRIEF.md §2)");
   }
-  for (const label of ["下文", "旁支"]) {
+  for (const label of ["下文", "旁支"] as const) {
     const item = seriesItems.get(label);
     if (item && !item.linked) {
       report("error", item.line, "series-links", `「${label}」 names no /notes/<slug>/ link; point it at a published post or drop it until one exists`);
     }
   }
   const missing = SERIES_LABELS.filter((label) => !seriesItems.has(label));
-  if (seriesItems.has("上文") && missing.length) {
-    report("warning", seriesItems.get("上文").line, "series-links", `ending lacks ${missing.map((l) => `「${l}」`).join("")}; only a series-first post may, and it must be backfilled when the next post publishes`);
+  if (prevItem && missing.length) {
+    report("warning", prevItem.line, "series-links", `ending lacks ${missing.map((l) => `「${l}」`).join("")}; only a series-first post may, and it must be backfilled when the next post publishes`);
   }
 
   const paragraphs = collectParagraphs(tree, bodyLines, bodyStartLine, tableLines);
@@ -267,32 +338,33 @@ function lintPost(file, publishedSlugs) {
   }
 
   walk(tree, (node) => {
-    if (node.type !== "heading" || node.depth < 2) return;
+    if (node.type !== "heading" || (node.depth ?? 0) < 2) return;
     if (/[？?]$/.test(inlineText(node).trimEnd())) {
       report("warning", lineOf(node, bodyStartLine), "question-heading", "heading is a question; name what the section covers (WRITING.md §4)");
     }
   });
 
-  const seenWarnings = new Set();
-  const addOnce = (line, rule, message) => {
+  const seenWarnings = new Set<string>();
+  const addOnce = (line: number, rule: string, message: string): void => {
     const key = `${line}\0${rule}\0${message}`;
     if (seenWarnings.has(key)) return;
     seenWarnings.add(key);
     report("warning", line, rule, message);
   };
-  const lineTexts = new Map();
+  const lineTexts = new Map<number, { text: string; inHeading: boolean }>();
   walk(tree, (node, ancestors) => {
-    if (node.type !== "text" || !node.position) return;
+    if (node.type !== "text" || !node.position || node.value === undefined) return;
     const inHeading = ancestors.some(({ type }) => type === "heading");
+    const startLine = node.position.start.line;
     node.value.split("\n").forEach((segment, index) => {
-      const relativeLine = node.position.start.line + index;
+      const relativeLine = startLine + index;
       const entry = lineTexts.get(relativeLine) ?? { text: "", inHeading: false };
       entry.text += segment;
       entry.inHeading ||= inHeading;
       lineTexts.set(relativeLine, entry);
     });
   });
-  const intensifierHits = [];
+  const intensifierHits: Array<{ word: string; line: number }> = [];
   for (const [relativeLine, entry] of [...lineTexts].sort(([a], [b]) => a - b)) {
     const line = bodyStartLine + relativeLine - 1;
     const raw = bodyLines[relativeLine - 1] ?? "";
@@ -325,26 +397,27 @@ function lintPost(file, publishedSlugs) {
   return findings;
 }
 
-function format({ file, severity, line, rule, message }) {
+export function formatFinding({ file, severity, line, rule, message }: LintFinding): string {
   const path = relative(repoRoot, file).replaceAll("\\", "/");
   if (process.env.GITHUB_ACTIONS === "true") return `::${severity} file=${path},line=${line},title=${rule}::${message}`;
   return `${path}:${line}: ${severity} ${rule}: ${message}`;
 }
 
-function main() {
-  const allPosts = listPosts();
-  const publishedSlugs = new Set(allPosts.map((file) => basename(file).match(FILENAME)?.[2]).filter(Boolean));
-  const targets = process.argv.length > 2 ? process.argv.slice(2).map((arg) => resolve(arg)) : allPosts;
+export function lintPosts(targetFiles?: readonly string[], dir = postsDir): LintPostsSummary {
+  const allPosts = listPosts(dir);
+  const publishedSlugs = new Set(
+    allPosts.map((file) => basename(file).match(FILENAME)?.[2]).filter((slug): slug is string => Boolean(slug)),
+  );
+  const targets = targetFiles && targetFiles.length > 0 ? targetFiles.map((arg) => resolve(arg)) : allPosts;
   const findings = targets.flatMap((file) => lintPost(file, publishedSlugs));
-  for (const finding of findings) console.log(format(finding));
-  const errors = findings.filter((f) => f.severity === "error").length;
-  console.log(`lint-posts: ${targets.length} post(s), ${errors} error(s), ${findings.length - errors} warning(s)`);
-  process.exitCode = errors ? 1 : 0;
+  const formatted = findings.map(formatFinding);
+  const errorCount = findings.filter((f) => f.severity === "error").length;
+  const warningCount = findings.length - errorCount;
+  const summary = `${targets.length} post(s), ${errorCount} error(s), ${warningCount} warning(s)`;
+  return { postCount: targets.length, errorCount, warningCount, findings, formatted, summary };
 }
 
-export { lintPost };
-
-function canonicalPath(path) {
+function canonicalPath(path: string): string {
   try {
     return realpathSync.native(path);
   } catch {
@@ -352,4 +425,9 @@ function canonicalPath(path) {
   }
 }
 
-if (process.argv[1] && canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(import.meta.url))) main();
+if (process.argv[1] && canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(import.meta.url))) {
+  const result = lintPosts(process.argv.slice(2));
+  for (const line of result.formatted) console.log(line);
+  console.log(`lint-posts: ${result.summary}`);
+  process.exitCode = result.errorCount ? 1 : 0;
+}
