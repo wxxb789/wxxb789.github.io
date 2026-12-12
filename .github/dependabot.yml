@@ -1,0 +1,16 @@
+# Weekly update proposals for the third-party actions pinned in `.github/workflows/`.
+#
+# Every `uses:` is pinned to a 40-char commit SHA with a `# vX.Y.Z` comment;
+# Dependabot updates both together, so a moved tag cannot go unnoticed. Security
+# updates are raised as they are published, regardless of this schedule.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns:
+          - '*'

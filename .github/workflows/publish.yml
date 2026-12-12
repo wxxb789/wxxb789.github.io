@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -17,18 +15,24 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       snapshot: ${{ steps.identity.outputs.snapshot }}
     steps:
       # fetch-depth: 0 is not optional: the generator derives each note's created
       # date from the first commit touching its path and refuses a shallow clone.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      # `pnpm/setup` reads `packageManager` (pnpm@12.26.0) from package.json.
+      # `install: false` leaves installation to the explicit step below, where it
+      # runs after Node is pinned and against the frozen lockfile.
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          install: false
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -59,7 +63,7 @@ jobs:
       # dirty, or stale .publish-set.json stops before any deployable artifact
       # exists; run `anc review` locally and commit the result when the public
       # slug set changes.
-      - uses: wxxb789/anc@cb6e51c952c56b872af4724ec8a25eab67a8e4d2
+      - uses: wxxb789/anc@cb6e51c952c56b872af4724ec8a25eab67a8e4d2 # v0.0.5
         with:
           content-dir: .
           out-dir: dist
@@ -99,6 +103,13 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only the job that publishes needs to write the Pages site and mint the
+    # OIDC token the Pages deployment exchanges; the build and smoke jobs stay
+    # read-only.
+    permissions:
+      pages: write
+      id-token: write
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
     environment:
@@ -115,6 +126,7 @@ jobs:
   smoke:
     needs: [build, deploy]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Smoke the deployed origin
         env:
