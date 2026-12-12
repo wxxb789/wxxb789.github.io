@@ -28,7 +28,7 @@ jobs:
       # `pnpm/setup` reads `packageManager` (pnpm@12.26.0) from package.json.
       # `install: false` leaves installation to the explicit step below, where it
       # runs after Node is pinned and against the frozen lockfile.
-      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           install: false
 
@@ -96,7 +96,7 @@ jobs:
           test -f "dist/data/$snapshot" || { echo "dist/data/$snapshot missing" >&2; exit 1; }
           echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: dist
 
@@ -118,7 +118,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   # Stage 14 of the publish contract: after the origin serves the new artifact,
   # prove it does — the failure this catches is a site that stays on an older
