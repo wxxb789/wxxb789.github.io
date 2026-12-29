@@ -8,7 +8,7 @@ three is published.
 ## Generator pin
 
 The site is built by [`wxxb789/anc`](https://github.com/wxxb789/anc), pinned in
-`.github/workflows/publish.yml` to the full commit for **v0.0.7**, the release
+`.github/workflows/publish.yml` to the full commit for **v0.0.8**, the release
 that sets math at build time and adds the built-in themes, reading components,
 and paginated listings. The `uses:` line carries the 40-character
 commit, not the tag and not a version range, so a moved tag or a newer release
