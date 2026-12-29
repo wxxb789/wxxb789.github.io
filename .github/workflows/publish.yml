@@ -55,16 +55,17 @@ jobs:
       - name: Run the harness gate
         run: bun run .harness/check.ts
 
-      # The generator is this pin: v0.0.7 (568d6da), bumped from v0.0.5 (cb6e51c).
-      # v0.0.6 was tagged but never published (its release smoke failed before
-      # the publish step), so 0.0.7 is the release that carries 0.0.6's
-      # build-time math, built-in themes and reading components, and paginated
-      # listings here.
+      # The generator is this pin: v0.0.8 (4049f30), bumped from v0.0.5 (cb6e51c).
+      # 0.0.8 is the published release carrying build-time MathML, the built-in
+      # themes and reading components, and paginated listings; it also keeps a
+      # raw NUL byte out of the Worker chunk (0.0.7's chunk read as binary to
+      # grep). v0.0.6 was tagged but never published, and 0.0.7's deploy failed
+      # on that NUL byte.
       # The action builds with --release, so a missing,
       # dirty, or stale .publish-set.json stops before any deployable artifact
       # exists; run `anc review` locally and commit the result when the public
       # slug set changes.
-      - uses: wxxb789/anc@568d6dab9939fb5b5e2168f6c1aec78963e2e031 # v0.0.7
+      - uses: wxxb789/anc@4049f30e4f51827b2c76d9971d5d6788f43166ef # v0.0.8
         with:
           content-dir: .
           out-dir: dist
@@ -92,7 +93,8 @@ jobs:
         id: identity
         run: |
           set -euo pipefail
-          snapshot=$(grep -ho 'site\.[a-f0-9]\{64\}\.sqlite' dist/_astro/snapshot-worker-*.js | head -1)
+          # -a: a chunk with a stray NUL byte must not hide the filename grep.
+          snapshot=$(grep -aho 'site\.[a-f0-9]\{64\}\.sqlite' dist/_astro/snapshot-worker-*.js | head -1)
           test -n "$snapshot" || { echo "no snapshot reference in the worker chunk" >&2; exit 1; }
           test -f "dist/data/$snapshot" || { echo "dist/data/$snapshot missing" >&2; exit 1; }
           echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
@@ -150,7 +152,7 @@ jobs:
           worker=$(grep -o 'snapshot-worker-[A-Za-z0-9_-]*\.js' /tmp/layout.js | head -1)
           [ -n "$worker" ] || fail "layout chunk references no worker chunk"
           curl -sS "$origin/_astro/$worker" -o /tmp/worker.js
-          deployed=$(grep -o 'site\.[a-f0-9]\{64\}\.sqlite' /tmp/worker.js | head -1)
+          deployed=$(grep -ao 'site\.[a-f0-9]\{64\}\.sqlite' /tmp/worker.js | head -1)
           [ -n "$deployed" ] || fail "worker chunk names no snapshot"
 
           [ "$deployed" = "$EXPECTED_SNAPSHOT" ] || fail "origin serves $deployed, this build produced $EXPECTED_SNAPSHOT (stale deploy)"
