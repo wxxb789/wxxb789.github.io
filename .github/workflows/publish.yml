@@ -55,15 +55,16 @@ jobs:
       - name: Run the harness gate
         run: bun run .harness/check.ts
 
-      # The generator is this pin: v0.0.5 (cb6e51c), bumped from v0.0.3 (8552f12).
-      # 0.0.5 renders diagrams with pele at build time — the mermaid dependency
-      # and its client-side runtime are gone, and the CSP style-src no longer
-      # needs 'unsafe-inline' for them.
+      # The generator is this pin: v0.0.7 (568d6da), bumped from v0.0.5 (cb6e51c).
+      # v0.0.6 was tagged but never published (its release smoke failed before
+      # the publish step), so 0.0.7 is the release that carries 0.0.6's
+      # build-time math, built-in themes and reading components, and paginated
+      # listings here.
       # The action builds with --release, so a missing,
       # dirty, or stale .publish-set.json stops before any deployable artifact
       # exists; run `anc review` locally and commit the result when the public
       # slug set changes.
-      - uses: wxxb789/anc@cb6e51c952c56b872af4724ec8a25eab67a8e4d2 # v0.0.5
+      - uses: wxxb789/anc@568d6dab9939fb5b5e2168f6c1aec78963e2e031 # v0.0.7
         with:
           content-dir: .
           out-dir: dist
