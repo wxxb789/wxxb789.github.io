@@ -23,7 +23,7 @@ publish: false
 | `.publish-set.json` | 发布集，`review` 生成，需提交 |
 | `.harness/` | 仓库 harness，单一门禁 `pnpm run check`（成稿 lint、自测、行尾检查；先 `pnpm install`）。检查项与 CI 接线见 `.harness/README.md` |
 | `package.json` / `pnpm-lock.yaml` | lint 依赖与锁文件；`packageManager` 固定 pnpm 12.26.0，CI 用 `pnpm install --frozen-lockfile` 安装 |
-| `README.md` | 仓库说明与生成器 pin（`anc` v0.0.5；完整 SHA 只在 workflow 的 `uses:` 行）。不进站点 |
+| `README.md` | 仓库说明与生成器 pin（完整 SHA 只在 workflow 的 `uses:` 行）。不进站点 |
 
 根目录的说明文件由 `publish.config.yaml` 的 `exclude`（`*.md`）统一挡在站外；`AGENTS.md` / `BRIEF.md` / `WRITING.md` 另带 `publish: false` 兜底，`README.md` 不带 frontmatter，靠生成器按文件名排除根目录 README。新增说明类文件放到根目录即可，不用再改配置。
 
@@ -65,3 +65,4 @@ export PATH="$HOME/.local/share/mise/shims:$PATH"
 - 不提交 `.env`、不 force-push、不改写历史。
 - 提交身份固定为 owner：`wxxb789 <wxxb789@outlook.com>`。commit 前跑 `git var GIT_AUTHOR_IDENT` 核对；不许用 `git -c user.name=… -c user.email=…` 或 `GIT_AUTHOR_*` 换成 bot 名（历史上出现过 `Zoe <zoe@local>`）。不符就停手报告，不要自己改全局 git 配置。
 - 预览构建与 release 构建不是一回事：`build` 是预览，`build --release` 需要已提交且未变的 `.publish-set.json`。CI 走 release 路径。
+- 生成器（ANC）永远用**最新 stable 版本**（owner 2026-12-30 定）：ANC 每发一个新 stable release，本仓库的 pin（`.github/workflows/publish.yml` 的 `uses:` 行，完整 SHA + 尾注 `# v<version>`）必须同步升上去，不留在旧版本；不追预发布/rc。升级走 branch → 改 pin → PR → CI 绿 → merge → 看 deploy/smoke → 回读线上。
