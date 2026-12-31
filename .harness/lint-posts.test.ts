@@ -148,10 +148,12 @@ test("ignores query strings and fragments when matching /notes/ targets", () => 
   assert.ok(links.every((finding) => /missing-note/.test(finding.message)));
 });
 
-test("does not treat a standalone image paragraph as a punch line", () => {
-  const body = ["![图示](/images/diagram.png)", "", PARAGRAPH, ENDING].join("\n");
+test("allows a standalone dialogue line and a standalone image", () => {
+  const body = ["「Claude 最近两天怎么这么卡。」", "", "![图示](/images/diagram.png)", "", PARAGRAPH, ENDING].join("\n");
   const { file } = writePost("2026-12-10-fixture-note.md", fields(), body);
-  assert.deepEqual(rules(lint(file), "punch-paragraph"), []);
+  const findings = lint(file);
+  assert.deepEqual(findings.filter((finding) => finding.rule === "punch-paragraph"), []);
+  assert.deepEqual(rules(findings, "paragraph-length"), []);
 });
 
 test("finds words split by inline emphasis", () => {

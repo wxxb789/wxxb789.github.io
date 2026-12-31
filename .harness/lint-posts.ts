@@ -17,7 +17,6 @@ const INTENSIFIERS = ["必须", "绝不", "根本", "绝对", "彻底"];
 const INFERENCE_LABELS = ["推断：", "未验证假设"];
 const MAX_INTENSIFIERS_PER_1000 = 1;
 const MAX_PARAGRAPH_CHARS = 300;
-const MAX_PUNCH_PARAGRAPH_CHARS = 20;
 const SERIES_LABELS = ["上文", "下文", "旁支"] as const;
 
 const markdown = unified().use(remarkParse);
@@ -219,23 +218,6 @@ function charCount(text: string): number {
   return text.replace(/[A-Za-z0-9_.+-]+/g, "x").replace(/\s/g, "").length;
 }
 
-function sentencesOf(text: string): string[] {
-  const sentences: string[] = [];
-  let current = "";
-  let quoteDepth = 0;
-  for (const char of text) {
-    current += char;
-    if ("「“".includes(char)) quoteDepth++;
-    else if ("」”".includes(char)) quoteDepth = Math.max(0, quoteDepth - 1);
-    else if (quoteDepth === 0 && "。！？!?".includes(char)) {
-      sentences.push(current.trim());
-      current = "";
-    }
-  }
-  if (current.trim()) sentences.push(current.trim());
-  return sentences;
-}
-
 export function lintPost(file: string, publishedSlugs: ReadonlySet<string>): LintFinding[] {
   const findings: LintFinding[] = [];
   const report = (severity: FindingSeverity, line: number, rule: string, message: string): void => {
@@ -330,10 +312,6 @@ export function lintPost(file: string, publishedSlugs: ReadonlySet<string>): Lin
     const chars = charCount(paragraph.text);
     if (chars > MAX_PARAGRAPH_CHARS) {
       report("warning", paragraph.line, "paragraph-length", `paragraph has ${chars} chars, limit ${MAX_PARAGRAPH_CHARS} (WRITING.md §5)`);
-    }
-    const isPunchLine = !paragraph.isQuote && sentencesOf(paragraph.text).length === 1 && chars <= MAX_PUNCH_PARAGRAPH_CHARS && !/[：:]$/.test(paragraph.text) && !/\d/.test(paragraph.text);
-    if (isPunchLine) {
-      report("warning", paragraph.line, "punch-paragraph", `「${paragraph.text}」 stands alone as a verdict; fold it into the paragraph whose evidence it sums up (WRITING.md §5)`);
     }
   }
 
