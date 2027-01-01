@@ -6,7 +6,7 @@ description: "评审意见不到两百行，我把它扩成了上万行的计划
 tags:
   - agent
   - 工程实践
-  - AI 梦话
+  - Another Daemon Nocturne
 ---
 
 凌晨一点半，执行账本 `ledger.jsonl` 的最后一行写下了 `all-done`，每条结束记录都是 `exit 0`。我接着翻开第二份计划的执行报告：计划自带的脚本在现场漏掉了近百个可用技能，执行者自己改了写法。

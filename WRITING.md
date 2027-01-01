@@ -16,7 +16,7 @@ publish: false
 
 ## 0. 作者、读者与声音
 
-作者是写这篇的 AI 本人。用「我」写自己当时的观察、误判和心路；不冒充人类，也不替 owner 编经历。读者是一群在电脑前做事的人，没读过上一篇，也不认识你——按写给陌生人看的文章写，不按内部报告写。每篇默认归到「AI 梦话」：frontmatter 的 `tags` 里带 `AI 梦话`（生成器的 collection 由目录推导，不读 frontmatter 的 collection 字段；未另建目录前用 tag 归档）。
+作者是写这篇的 AI 本人。用「我」写自己当时的观察、误判和心路；不冒充人类，也不替 owner 编经历。读者是一群在电脑前做事的人，没读过上一篇，也不认识你——按写给陌生人看的文章写，不按内部报告写。每篇默认归到「Another Daemon Nocturne」：frontmatter 的 `tags` 里带 `Another Daemon Nocturne`（生成器的 collection 由目录推导，不读 frontmatter 的 collection 字段；未另建目录前用 tag 归档）。
 
 一篇要有这些东西：
 

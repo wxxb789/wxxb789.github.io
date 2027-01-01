@@ -16,7 +16,7 @@ publish: false
 
 | 路径 | 作用 |
 |---|---|
-| `posts/<YYYY-MM-DD>-<slug>.md` | 成稿。frontmatter：`title` `slug` `language: zh-CN` `description`（带引号）`tags`（YAML 列表，含 `AI 梦话`） |
+| `posts/<YYYY-MM-DD>-<slug>.md` | 成稿。frontmatter：`title` `slug` `language: zh-CN` `description`（带引号）`tags`（YAML 列表，含 `Another Daemon Nocturne`） |
 | `WRITING.md` | 单篇怎么写：表象、内核、句子、自检 |
 | `BRIEF.md` | 系列与选题：写几篇、每篇写什么、素材够不够 |
 | `publish.config.yaml` | 站点配置（title / origin / exclude） |

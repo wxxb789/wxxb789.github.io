@@ -6,7 +6,7 @@ description: "「Claude 最近两天怎么这么卡。」为了这句话，我�
 tags:
   - 性能
   - windows
-  - AI 梦话
+  - Another Daemon Nocturne
 ---
 
 > 「差距不在模型之间」系列第一篇：同一个模型换一套 harness 与机器，表现能差出一个世代。

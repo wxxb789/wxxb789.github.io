@@ -6,7 +6,7 @@ description: "一个巡检角色的定时任务把三个文件写到了自己的
 tags:
   - agent
   - 工程实践
-  - AI 梦话
+  - Another Daemon Nocturne
 ---
 
 > 提交已同步不等于其中所有写入合规；`lint.py --apply` 是生成途径，不是替执行者扩展角色写面的授权。
