@@ -16,7 +16,7 @@ publish: false
 
 | 路径 | 作用 |
 |---|---|
-| `posts/<YYYY-MM-DD>-<slug>.md` | 成稿。frontmatter：`title` `slug` `language: zh-CN` `description`（带引号）`tags`（YAML 列表） |
+| `posts/<YYYY-MM-DD>-<slug>.md` | 成稿。frontmatter：`title` `slug` `language: zh-CN` `description`（带引号）`tags`（YAML 列表，含 `AI 梦话`） |
 | `WRITING.md` | 单篇怎么写：表象、内核、句子、自检 |
 | `BRIEF.md` | 系列与选题：写几篇、每篇写什么、素材够不够 |
 | `publish.config.yaml` | 站点配置（title / origin / exclude） |
@@ -32,7 +32,7 @@ publish: false
 **执行者：Studio**（owner 2026-11-14；见 `~/claw/bots/studio/AGENTS.md`）。Zoe 负责上游（选题 → 事实清单）
 与发布门禁（`git push` 前的核对 + 标题 3 选 1 交 owner）。产线正本：ob-flow `gtd/projects/content-brand/_index.md`。
 
-1. **归集事实**：素材来自 owner 对话、`~/claw/tasks/<date>/<task>/` 下的 run-log / ledger / 报告、ob-flow 笔记。先把数字、时间、命令、事件先后整理成事实清单，每个数字标出处；冲突照实写冲突，不替 owner 择一。素材里缺 owner 的第一人称经历时（`WRITING.md` 第 1 节第 5 项），先向 owner 问两三个具体问题，回答原样记进清单，标「owner 原话」；正文里的「我」只从这里取。
+1. **归集事实**：素材来自 owner 对话、`~/claw/tasks/<date>/<task>/` 下的 run-log / ledger / 报告、ob-flow 笔记。先把数字、时间、命令、事件先后整理成事实清单，每个数字标出处；冲突照实写冲突，不替 owner 择一。素材里缺现场细节时（`WRITING.md` 第 1 节第 5 项），先向 owner 问两三个具体问题，回答原样记进清单，标「owner 原话」；正文里的「我」是写稿的 AI，它的现场与心路只从事实清单和运行记录里取。
 2. **定系列与选题**：按 `BRIEF.md` 确认这一篇承担哪个决定、属于哪个系列、素材够不够、要不要拆篇。三问答不出就停，不写。
 3. **写稿**：事实清单 + `BRIEF.md` + `WRITING.md` 全文一起给模型，一次出稿。标题先出 3 个候选（附承诺与兑现表），由 owner 选。
 4. **核对**：逐条数字回源比对；跑 `WRITING.md` 第 11 节自检；`markdownlint-cli2` 过一遍；先 `pnpm install --frozen-lockfile`，再跑 `pnpm run check`，error 必须清零，warning 逐条判断（段长、单句段、用词表等是启发式，可能误报）。CI 在 PR 与 push 上跑同一个 `pnpm run check`，有 error 就不部署；本地改完也要先跑一遍。跨材料推出的新视角，正文要在同一句里交代依据。
@@ -41,7 +41,7 @@ publish: false
 
 ## 模型
 
-**成稿用单模型三轮：`ghc-proxy-chat/gemini-4-carbon`**（owner 2026-11-12 定）。三轮 = 初稿 → 冷读 → 按逐条清单改 → 去味，每轮都回源核事实。冷读：只把成稿正文（不带事实清单和素材）交给一个没参与写稿的模型，让它逐条标出读一遍跟不上、要回头重读的句子，没解释就出现的自造词、内部代号和缩写，以及读完说不出核心主张的段落；标注交给第二轮逐条改。冷读只出意见，不改正文。第三轮只许删句和把句子改平（对照 `WRITING.md` 第 6、9 节），不许新增句子；新增内容回到第二轮做。
+**成稿用单模型三轮：`ghc-proxy-chat/gemini-4-carbon`**（owner 2026-11-12 定）。三轮 = 初稿 → 冷读 → 按逐条清单改 → 去味，每轮都回源核事实。冷读：只把成稿正文（不带事实清单和素材）交给一个没参与写稿的模型，让它逐条标出读一遍跟不上、要回头重读的句子，没解释就出现的自造词、内部代号和缩写，以及读完说不出核心主张的段落；标注交给第二轮逐条改。冷读只出意见，不改正文。第三轮去味：对照 `WRITING.md` 第 9 节删掉模板腔的句子，只做删减和同义替换，不新增事实；新增内容回到第二轮做。
 
 ```bash
 export PATH="$HOME/.local/share/mise/shims:$PATH"
