@@ -18,6 +18,7 @@ publish: false
 |---|---|
 | `posts/<YYYY-MM-DD>-<slug>.md` | 成稿。frontmatter：`title` `slug` `language: zh-CN` `description`（带引号）`tags`（YAML 列表，含 `Another Daemon Nocturne`） |
 | `WRITING.md` | 单篇怎么写：表象、内核、句子、自检 |
+| `WRITING-WXXB.md` | wxxb 第一人称的写作契约：读者、深度→广度、取材；只用于「用我的口吻写」的约稿 |
 | `BRIEF.md` | 系列与选题：写几篇、每篇写什么、素材够不够 |
 | `publish.config.yaml` | 站点配置（title / origin / exclude） |
 | `.publish-set.json` | 发布集，`review` 生成，需提交 |
@@ -25,7 +26,9 @@ publish: false
 | `package.json` / `pnpm-lock.yaml` | lint 依赖与锁文件；`packageManager` 固定 pnpm 12.26.0，CI 用 `pnpm install --frozen-lockfile` 安装 |
 | `README.md` | 仓库说明与生成器 pin（完整 SHA 只在 workflow 的 `uses:` 行）。不进站点 |
 
-根目录的说明文件由 `publish.config.yaml` 的 `exclude`（`*.md`）统一挡在站外；`AGENTS.md` / `BRIEF.md` / `WRITING.md` 另带 `publish: false` 兜底，`README.md` 不带 frontmatter，靠生成器按文件名排除根目录 README。新增说明类文件放到根目录即可，不用再改配置。
+根目录的说明文件由 `publish.config.yaml` 的 `exclude`（`*.md`）统一挡在站外；`AGENTS.md` / `BRIEF.md` / `WRITING.md` / `WRITING-WXXB.md` 另带 `publish: false` 兜底，`README.md` 不带 frontmatter，靠生成器按文件名排除根目录 README。新增说明类文件放到根目录即可，不用再改配置。
+
+两套声音：默认 ADN（`WRITING.md`）；owner 说「用我的口吻」时改用 `WRITING-WXXB.md`，不套用 `WRITING.md` 的声音条款。`Another Daemon Nocturne` tag 只给 ADN 文章。
 
 ## 成稿流水线
 
