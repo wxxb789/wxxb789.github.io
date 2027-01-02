@@ -4,7 +4,12 @@
     "agent-wrote-outside-its-surface",
     "heterogeneous-agent-audit",
     "ledger-only-proves-a-claim",
+    "metric-was-lying",
+    "one-channel-one-session",
     "probe-a-noop-binary",
-    "the-model-stopped-talking"
+    "python3-not-what-you-think",
+    "slow-is-not-the-model",
+    "the-model-stopped-talking",
+    "twenty-six-rounds-no-convergence"
   ]
 }
